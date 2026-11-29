@@ -26,6 +26,9 @@ public class PowerShellWorkerPool : IDisposable
     private readonly ManualResetEventSlim _bgReady = new(false);
     private SharedScriptModules? _httpModules;
     private SharedScriptModules? _bgModules;
+    // One TypeTable for every worker when no module ships type data. Each runspace otherwise builds its own, and a
+    // recycled worker's table stays reachable from the shared modules' call-site rule caches for the life of the process.
+    private TypeTable? _sharedTypes;
     // A module in both lists is parsed once. Only the pools this node runs are parsed, the HTTP pool's first, so
     // background-only modules never hold up HTTP ready.
     private readonly ConcurrentDictionary<string, System.Management.Automation.ScriptBlock> _parsed =
@@ -186,6 +189,17 @@ public class PowerShellWorkerPool : IDisposable
         var isBgWarmup = warmupMode.Equals("Background", StringComparison.OrdinalIgnoreCase);
         var warmupOnHttp = enableHttp && (!isBgWarmup || !enableBg);
         var warmupOnBg = enableBg && !warmupOnHttp;
+
+        var typeManifests = (enableHttp ? ModuleManifests(_settings.Worker.HttpModules.Count > 0 ? _settings.Worker.HttpModules : null) : [])
+            .Concat(enableBg ? ModuleManifests(_settings.Worker.BgModules.Count > 0 ? _settings.Worker.BgModules : null) : [])
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        if (SharedScriptModules.TypeDataBlocker(typeManifests) is { } blocker)
+            _logger.LogInformation("[System] Type data: each worker keeps its own TypeTable ({Reason})", blocker);
+        else
+        {
+            _sharedTypes = TypeTable.LoadDefaultTypeFiles();
+            _logger.LogInformation("[System] Type data: one TypeTable shared by every worker; Update-TypeData is unavailable");
+        }
 
         if (enableHttp)
         {
@@ -637,6 +651,11 @@ public class PowerShellWorkerPool : IDisposable
         var iss = InitialSessionState.CreateDefault();
         if (OperatingSystem.IsWindows())
             iss.ExecutionPolicy = Microsoft.PowerShell.ExecutionPolicy.Bypass;
+        if (_sharedTypes is not null)
+        {
+            iss.Types.Clear();
+            iss.Types.Add(new SessionStateTypeEntry(_sharedTypes));
+        }
 
         RegisterSharedAssemblies(iss, buildContext);
 

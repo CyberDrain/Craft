@@ -73,22 +73,8 @@ internal sealed class SharedScriptModules
     {
         assemblies = [];
         var dir = Path.GetDirectoryName(manifest)!;
-        Hashtable data;
-        try
-        {
-            var ast = Parser.ParseFile(manifest, out _, out var errors);
-            if (errors.Length > 0 || ast.Find(a => a is HashtableAst, false) is not HashtableAst table)
-            {
-                reason = "manifest does not parse";
-                return null;
-            }
-            data = (Hashtable)table.SafeGetValue();
-        }
-        catch (Exception ex)
-        {
-            reason = $"manifest is not plain data: {ex.Message}";
+        if (ReadManifest(manifest, out reason) is not { } data)
             return null;
-        }
 
         if (s_manifestOnlyKeys.FirstOrDefault(k => data[k] is not null && !(data[k] is object[] { Length: 0 })) is { } key)
         {
@@ -130,6 +116,46 @@ internal sealed class SharedScriptModules
             Version.TryParse(data["ModuleVersion"] as string, out var version) ? version : null,
             data.ContainsKey("FunctionsToExport") ? ExportPatterns(body, Strings(data["FunctionsToExport"])) : null,
             data.ContainsKey("AliasesToExport") ? Strings(data["AliasesToExport"]) : ["*"]);
+    }
+
+    /// <summary>
+    /// Why workers can't share one TypeTable, or null when they can: a module that ships type data
+    /// (TypesToProcess) or may pull in one that does (NestedModules, RequiredModules) needs its workers to apply it with
+    /// Update-TypeData, which a shared table refuses. A manifest that can't be read is assumed to.
+    /// </summary>
+    public static string? TypeDataBlocker(IEnumerable<string> manifests)
+    {
+        foreach (var manifest in manifests)
+        {
+            var name = Path.GetFileNameWithoutExtension(manifest);
+            if (ReadManifest(manifest, out var reason) is not { } data)
+                return $"{name}: {reason}";
+            if (s_typeDataKeys.FirstOrDefault(k => data[k] is not null && !(data[k] is object[] { Length: 0 })) is { } key)
+                return $"{name} declares {key}";
+        }
+        return null;
+    }
+
+    private static readonly string[] s_typeDataKeys = ["TypesToProcess", "NestedModules", "RequiredModules"];
+
+    private static Hashtable? ReadManifest(string manifest, out string reason)
+    {
+        try
+        {
+            var ast = Parser.ParseFile(manifest, out _, out var errors);
+            if (errors.Length > 0 || ast.Find(a => a is HashtableAst, false) is not HashtableAst table)
+            {
+                reason = "manifest does not parse";
+                return null;
+            }
+            reason = "";
+            return (Hashtable)table.SafeGetValue();
+        }
+        catch (Exception ex)
+        {
+            reason = $"manifest is not plain data: {ex.Message}";
+            return null;
+        }
     }
 
     // Patterns for New-Module -Function, or null when the manifest names every function the module defines. The filter
