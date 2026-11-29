@@ -456,7 +456,12 @@ public sealed class WorkStore
             if (header.DriverOwner != owner) return;
             header.DriverOwner = null;
             header.DriverLease = null;
-            if (await _store.TrySubmitAsync(_work, runKey, [StoreOp.Replace(header.ToRow(headerRow.ETag))], ct)) return;
+            if (await _store.TrySubmitAsync(_work, runKey, [StoreOp.Replace(header.ToRow(headerRow.ETag))], ct))
+            {
+                // A scheduler that found the run held by this driver backed off on counts the release does not change.
+                Changed(runKey);
+                return;
+            }
         }
     }
 
