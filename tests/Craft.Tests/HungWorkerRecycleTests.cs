@@ -42,7 +42,7 @@ public sealed class HungWorkerRecycleTests : IDisposable
     private static PowerShellWorker NewWorker(TimeSpan grace, ILogger? logger = null)
     {
         var iss = InitialSessionState.CreateDefault2();
-        iss.Commands.Add(new SessionStateFunctionEntry("Block", "param($Gate) $null = $Gate.Wait(); 'unblocked'"));
+        iss.Commands.Add(new SessionStateFunctionEntry("Block", "param($Gate, $Entered) if ($Entered) { $null = $Entered.Set() }; $null = $Gate.Wait(); 'unblocked'"));
         var worker = new PowerShellWorker(7, iss, logger ?? NullLogger.Instance) { StopGrace = grace };
         worker.Runspace.ThreadOptions = PSThreadOptions.ReuseThread;
         if (worker.Runspace.RunspaceStateInfo.State == RunspaceState.BeforeOpen) worker.Runspace.Open();
@@ -53,10 +53,26 @@ public sealed class HungWorkerRecycleTests : IDisposable
     private static async Task<PowerShellWorker> HungWorkerAsync(ManualResetEventSlim gate)
     {
         var worker = NewWorker(TimeSpan.FromMilliseconds(300));
-        using var cts = new CancellationTokenSource(100);
-        await Assert.ThrowsAsync<WorkerHungException>(() => worker.InvokeAsync("Block", new() { ["Gate"] = gate }, cts.Token));
+        await Assert.ThrowsAsync<WorkerHungException>(() => BlockThenCancel(worker, gate));
         return worker;
     }
+
+    /// <summary>
+    /// Cancel an invocation once its pipeline is inside the .NET wait. A cancel timer can fire while a cold runspace is
+    /// still starting the pipeline (well over 100 ms for a fresh process); that stop succeeds and the worker never hangs.
+    /// </summary>
+    private static async Task CancelOnceEntered(Func<ManualResetEventSlim, CancellationToken, Task> invoke)
+    {
+        var entered = new ManualResetEventSlim(false);
+        using var cts = new CancellationTokenSource();
+        var call = invoke(entered, cts.Token);
+        Assert.True(await Task.Run(() => entered.Wait(TimeSpan.FromSeconds(30))), "the pipeline never reached the wait");
+        cts.Cancel();
+        await call;
+    }
+
+    private static Task BlockThenCancel(PowerShellWorker worker, ManualResetEventSlim gate) =>
+        CancelOnceEntered((entered, ct) => worker.InvokeAsync("Block", new() { ["Gate"] = gate, ["Entered"] = entered }, ct));
 
     // ── The worker ──────────────────────────────────────────────────────────────────────────────
 
@@ -64,10 +80,9 @@ public sealed class HungWorkerRecycleTests : IDisposable
     public async Task ACancelledInvocationBlockedInDotNet_ReturnsAfterTheGrace()
     {
         var worker = NewWorker(TimeSpan.FromSeconds(1));
-        using var cts = new CancellationTokenSource(500);
         var sw = Stopwatch.StartNew();
 
-        var invoke = Task.Run(() => worker.InvokeAsync("Block", new() { ["Gate"] = NewGate() }, cts.Token));
+        var invoke = Task.Run(() => BlockThenCancel(worker, NewGate()));
         var returned = await Task.WhenAny(invoke, Task.Delay(TimeSpan.FromSeconds(15))) == invoke;
 
         Assert.True(returned, "InvokeAsync never returned after its token was cancelled");
@@ -81,10 +96,8 @@ public sealed class HungWorkerRecycleTests : IDisposable
     {
         // Every runner catch site maps OperationCanceledException to its timeout (504, TimeoutException).
         var worker = NewWorker(TimeSpan.FromMilliseconds(300));
-        using var cts = new CancellationTokenSource(100);
 
-        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => worker.InvokeAsync("Block", new() { ["Gate"] = NewGate() }, cts.Token));
+        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BlockThenCancel(worker, NewGate()));
 
         Assert.IsType<WorkerHungException>(ex);
     }
@@ -103,9 +116,8 @@ public sealed class HungWorkerRecycleTests : IDisposable
     {
         var logger = new CapturingLogger<PowerShellWorker>();
         var worker = NewWorker(TimeSpan.FromMilliseconds(300), logger);
-        using var cts = new CancellationTokenSource(100);
 
-        await Assert.ThrowsAsync<WorkerHungException>(() => worker.InvokeAsync("Block", new() { ["Gate"] = NewGate() }, cts.Token));
+        await Assert.ThrowsAsync<WorkerHungException>(() => BlockThenCancel(worker, NewGate()));
 
         var line = Assert.Single(logger.Lines, l => l.Message.Contains("did not stop within")).Message;
         Assert.Contains("Blocked at: <ScriptBlock> $null = $Gate.Wait()", line);
@@ -115,12 +127,14 @@ public sealed class HungWorkerRecycleTests : IDisposable
     public async Task AScriptBlockedInDotNet_IsAbandonedToo()
     {
         var worker = NewWorker(TimeSpan.FromMilliseconds(300));
-        using var cts = new CancellationTokenSource(100);
-
         var key = NewSharedGate();
 
-        await Assert.ThrowsAsync<WorkerHungException>(() => worker.InvokeScriptAsync(ScriptBlock.Create(
-            $"$null = [Craft.Services.PowerShellRunnerService]::GetSharedCache('CraftPoolFixture')['{key}'].Wait()"), ct: cts.Token));
+        await Assert.ThrowsAsync<WorkerHungException>(() => CancelOnceEntered((entered, ct) =>
+        {
+            PowerShellRunnerService.GetSharedCache("CraftPoolFixture")[key + "-entered"] = entered;
+            return worker.InvokeScriptAsync(ScriptBlock.Create(
+                $"$c = [Craft.Services.PowerShellRunnerService]::GetSharedCache('CraftPoolFixture'); $null = $c['{key}-entered'].Set(); $null = $c['{key}'].Wait()"), ct: ct);
+        }));
 
         Assert.True(worker.IsHung);
     }
@@ -229,13 +243,14 @@ public sealed class HungWorkerRecycleTests : IDisposable
         h.Svc.BeforeRun = async t =>
         {
             if (FakeOrchestrator.IdOf(t) != "s0") return;
-            using var cts = new CancellationTokenSource(100);
-            await Assert.ThrowsAsync<WorkerHungException>(() => hung.InvokeAsync("Block", new() { ["Gate"] = gate }, cts.Token));
+            await Assert.ThrowsAsync<WorkerHungException>(() => BlockThenCancel(hung, gate));
             throw new TimeoutException("step timed out");
         };
         Assert.True(await h.Start("SeqHung", OrchestrationHarness.Batch(3, "s"), sequential: true));
 
         Assert.True(await h.DriveUntilFinished("SeqHung"));
+        // A failed assertion inside the step only fails the step, so say here whether the worker really hung.
+        Assert.True(hung.IsHung, "s0 never hung its worker");
         Assert.Equal(new PowerShellWorker?[] { hung, fresh, fresh }, h.Svc.RanOn.ToArray());
         Assert.Equal(new (PowerShellWorker?, bool)[] { (hung, true), (fresh, false) }, h.Svc.Reclaimed.ToArray());
         var run = (await h.Store.GetRunByNameAsync("SeqHung"))!;

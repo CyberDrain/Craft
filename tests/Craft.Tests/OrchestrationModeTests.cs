@@ -236,6 +236,26 @@ public class OrchestrationModeTests
         Assert.Equal((0, 3, "CompletedWithErrors"), (run.Failed, run.Cancelled, run.Status));
     }
 
+    [Fact]
+    public async Task ARunItsDriverLetsGoOf_IsPickedUpAtOnce_ThoughThePumpLookedWhileTheDriverHeldIt()
+    {
+        // A driver that stops early (a cancel, stop-on-failure) leaves the rest to the pump. Looking between the driver's
+        // last finish and its release, the pump finds the run held and backs off on counts the release does not change.
+        await using var h = await OrchestrationHarness.CreateAsync();
+        Assert.True(await h.Start("SeqLetGo", Batch(2, "s"), sequential: true));
+        var runKey = (await h.Store.GetRunByNameAsync("SeqLetGo"))!.RunKey;
+        var step = await h.Store.ClaimSequentialAsync(runKey, h.Svc.Owner, h.Svc.Lease);
+        Assert.NotNull(step);
+        Assert.True(await h.Store.ReleaseAsync(runKey, step.Seq, h.Svc.Owner, refundAttempt: true));
+        await h.Pump.RefillAsync(CancellationToken.None);
+        Assert.Empty(h.Svc.Started);
+
+        await h.Store.ReleaseDriverAsync(runKey, h.Svc.Owner);
+
+        Assert.True(await h.DriveUntilFinished("SeqLetGo", 3_000), "the pump never came back to the run");
+        Assert.Equal(["s0", "s1"], h.Svc.Started);
+    }
+
     /// <summary>
     /// A step's finish and the claim of the next share one transaction. If that cannot be written the finish
     /// goes the ordinary way (retried in the background) and the next step is claimed on its own.

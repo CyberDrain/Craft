@@ -234,6 +234,82 @@ public class WorkerModuleSharingTests : IDisposable
     }
 
     [Theory]
+    [InlineData("", null)]
+    [InlineData("TypesToProcess = @()", null)]
+    [InlineData(@"TypesToProcess = @('Thing.types.ps1xml')", "declares TypesToProcess")]
+    [InlineData(@"RequiredModules = @('Other')", "declares RequiredModules")]
+    [InlineData(@"NestedModules = @('Other.psm1')", "declares NestedModules")]
+    [InlineData("PrivateData = (Get-Date)", "manifest is not plain data")]
+    public void OnlyModulesThatCanBringTypeDataKeepWorkersOnTheirOwnTypeTable(string manifestLine, string? expected)
+    {
+        var blocker = SharedScriptModules.TypeDataBlocker([WriteModule(manifestLine)]);
+
+        if (expected is null) Assert.Null(blocker);
+        else Assert.Contains(expected, blocker);
+    }
+
+    [Fact]
+    public void WorkersShareOneTypeTableWhenNoModuleShipsTypeData()
+    {
+        // A recycled worker's own TypeTable stays reachable from the shared modules' call-site rule caches, so each
+        // recycle leaked one; with one table there is nothing per worker to leave behind.
+        var (pool, settings) = FixturePool(["CraftPoolFixture"]);
+        using (pool)
+        {
+            var workers = Checkout(pool, settings);
+            try
+            {
+                var tables = workers.Select(w => Eval(w, TypeTableId)).ToList();
+                Assert.Equal(tables[0], tables[1]);
+                Assert.Equal("refused", Eval(workers[0],
+                    "try { Update-TypeData -TypeName System.String -MemberType NoteProperty -MemberName CraftProbe -Value 1 -ErrorAction Stop; 'updated' } catch { 'refused' }"));
+                Assert.Equal("CraftPoolFixture", Eval(workers[1], "(Get-Command Get-CraftPoolFixtureThing).Module.ToString()"));
+            }
+            finally { foreach (var worker in workers) pool.Reclaim(worker, isHttp: false); }
+        }
+    }
+
+    [Fact]
+    public void AModuleThatMayBringTypeDataKeepsEachWorkerOnItsOwnTypeTable()
+    {
+        var (pool, settings) = FixturePool(["CraftPoolFixture", "CraftPoolNested"]);
+        using (pool)
+        {
+            var workers = Checkout(pool, settings);
+            try
+            {
+                Assert.NotEqual(Eval(workers[0], TypeTableId), Eval(workers[1], TypeTableId));
+                Assert.Equal("updated", Eval(workers[0],
+                    "try { Update-TypeData -TypeName System.String -MemberType NoteProperty -MemberName CraftProbe -Value 1 -ErrorAction Stop; 'updated' } catch { $_.Exception.Message }"));
+                Assert.Equal("nested", Eval(workers[0], "Get-CraftPoolNestedThing"));
+            }
+            finally { foreach (var worker in workers) pool.Reclaim(worker, isHttp: false); }
+        }
+    }
+
+    // The identity of the TypeTable the worker's runspace actually uses (its InitialSessionState still lists the type files).
+    private const string TypeTableId =
+        "$flags = [System.Reflection.BindingFlags]'NonPublic, Instance'; " +
+        "$context = $ExecutionContext.GetType().GetField('_context', $flags).GetValue($ExecutionContext); " +
+        "[System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($context.GetType().GetProperty('TypeTable', $flags).GetValue($context))";
+
+    private static (PowerShellWorkerPool, CraftSettings) FixturePool(List<string> modules)
+    {
+        var settings = new CraftSettings();
+        settings.Worker.HttpPoolSize = 0;
+        settings.Worker.BgPoolSize = 2;
+        settings.Worker.BgModules = modules;
+        var repo = new ScriptRepository(NullLogger<ScriptRepository>.Instance, settings);
+        var pool = new PowerShellWorkerPool(repo, NullLogger<PowerShellWorkerPool>.Instance, new ConfigurationBuilder().Build(), settings);
+        pool.Initialize(enableHttp: false, enableBg: true);
+        Assert.True(pool.WaitForBgReady(TimeSpan.FromMinutes(2)), "background pool never became ready");
+        return (pool, settings);
+    }
+
+    private static List<PowerShellWorker> Checkout(PowerShellWorkerPool pool, CraftSettings settings) =>
+        Enumerable.Range(0, settings.Worker.BgPoolSize).Select(_ => pool.CheckoutBackground(CancellationToken.None)).ToList();
+
+    [Theory]
     [InlineData(null, "Continue", "Continue")]
     [InlineData("Information", "SilentlyContinue", "SilentlyContinue")]
     [InlineData("Debug", "SilentlyContinue", "Continue")]
