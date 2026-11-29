@@ -19,6 +19,17 @@
   </ItemGroup>
 
   <!--
+    -p:CraftAddType=false ships without the C# compiler (Roslyn) and PowerShell's ref/ reference assemblies,
+    ~33 MB. `Add-Type -TypeDefinition` then fails; `Add-Type -Path`, RequiredAssemblies and PowerShell
+    classes still work. Versions match what Microsoft.PowerShell.SDK depends on; a mismatch fails restore.
+  -->
+  <ItemGroup Condition="'$(CraftAddType)' == 'false'">
+    <PackageReference Update="Microsoft.PowerShell.SDK" ExcludeAssets="contentFiles" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Common" Version="5.0.0" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <!--
     No transitive security pins are needed on net10.0. The two the net8.0 build carried —
     System.Security.Cryptography.Xml (via Microsoft.PowerShell.SDK -> Microsoft.Windows.Compatibility)
     and System.Text.Json (via Azure.Data.Tables -> Azure.Core) — are both provided by the shared
