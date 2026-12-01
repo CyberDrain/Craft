@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Text;
 using System.Text.Json;
 
@@ -109,6 +110,62 @@ public static class EasyAuthPrincipal
     }
 
     /// <summary>
+    /// Builds an EasyAuth-format principal header from a JWT, given as an Authorization value (<c>Bearer </c> prefix) or
+    /// bare, so a token a trusted proxy validated runs through the same normalisation as an EasyAuth principal. Returns
+    /// <see langword="null"/> when the value is not a JWT. The signature is not checked: only call this for a request
+    /// that came through the trusted proxy, which validated the token.
+    /// </summary>
+    public static string? FromBearerToken(string? headerValue)
+    {
+        if (string.IsNullOrEmpty(headerValue)) return null;
+
+        var token = headerValue.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? headerValue[7..] : headerValue;
+        var parts = token.Trim().Split('.');
+        if (parts.Length != 3) return null;
+
+        try
+        {
+            using var payload = JsonDocument.Parse(Base64Url.DecodeFromChars(parts[1]));
+            if (payload.RootElement.ValueKind != JsonValueKind.Object) return null;
+
+            // EasyAuth emits one claim per array element (roles, aud) and the raw text of anything that is not a string.
+            var claims = new List<object>();
+            foreach (var property in payload.RootElement.EnumerateObject())
+            {
+                if (property.Value.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in property.Value.EnumerateArray()) AddClaim(claims, property.Name, item);
+                }
+                else
+                {
+                    AddClaim(claims, property.Name, property.Value);
+                }
+            }
+
+            return Encode(new { auth_typ = "oidc", claims });
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void AddClaim(List<object> claims, string typ, JsonElement value)
+    {
+        var val = value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Null => null,
+            _ => value.GetRawText(),
+        };
+        if (val is not null) claims.Add(new { typ, val });
+    }
+
+    /// <summary>
     /// Pulls the identity claims out of an EasyAuth principal.
     /// </summary>
     public static EasyAuthClaims ExtractClaims(JsonElement root)
@@ -139,6 +196,7 @@ public static class EasyAuthPrincipal
                         preferredUsername ??= val;
                         break;
                     case "http://schemas.microsoft.com/identity/claims/objectidentifier":
+                    case "oid":
                         oid ??= val;
                         break;
                     // client_id is the RFC 9068 JWT access-token claim; providers such as Zitadel send it without azp.

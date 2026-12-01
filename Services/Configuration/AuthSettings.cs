@@ -73,4 +73,26 @@ public class AuthSettings
     /// Override via Auth__AllowAllTenantUsers env var.
     /// </summary>
     public bool AllowAllTenantUsers { get; set; } = true;
+
+    /// <summary>
+    /// The request header Craft takes the caller's identity from. Default <c>x-ms-client-principal</c>: the principal
+    /// App Service EasyAuth injects, and the only identity header trusted unless this is changed. Any other value
+    /// names a header carrying a JWT that an authenticating reverse proxy (oauth2-proxy and the like) validated and
+    /// set, e.g. <c>Authorization</c>: Craft builds the principal from its claims and drops caller-supplied
+    /// <c>x-ms-client-principal*</c> headers. Craft does not check the token's signature, so, as behind EasyAuth, it must
+    /// be reachable only through that proxy.
+    /// </summary>
+    public string IdentityHeader { get; set; } = EasyAuthPrincipalHeader;
+
+    /// <summary>
+    /// With a JWT <see cref="IdentityHeader"/>, where <c>/.auth/logout</c> sends the browser: the proxy's sign-out URL,
+    /// with <c>{0}</c> replaced by the escaped local path to return to. Default: oauth2-proxy's.
+    /// </summary>
+    public string SignOutUrl { get; set; } = "/oauth2/sign_out?rd={0}";
+
+    /// <summary>Whether the identity comes from a proxy-validated JWT rather than an EasyAuth principal.</summary>
+    public bool IdentityFromJwt =>
+        !string.IsNullOrEmpty(IdentityHeader) && !string.Equals(IdentityHeader, EasyAuthPrincipalHeader, StringComparison.OrdinalIgnoreCase);
+
+    private const string EasyAuthPrincipalHeader = "x-ms-client-principal";
 }
