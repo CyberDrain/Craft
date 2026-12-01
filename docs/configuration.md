@@ -899,6 +899,31 @@ when `AllowAllTenantUsers` is `false`. Roles the tenant is not trusted with are 
 the allowedUsers cache, so changes apply within 5 minutes or on `AuthBridge.InvalidateUsers()`. A token
 only picks up an assignment change at its next refresh or sign-in.
 
+#### Other OpenID Connect providers
+
+Any OpenID Connect provider (Zitadel, Keycloak, Auth0, …) works through EasyAuth: add it under
+`identityProviders.customOpenIdConnectProviders` in the site's `authsettingsV2` and leave the setup wizard
+off. Craft reads standard claims from the principal EasyAuth hands it:
+
+| | Taken from, first match wins |
+|---|---|
+| User name (`userDetails`) | `upn`, `preferred_username`, GitHub login, `email` when `email_verified` is true, the stable id |
+| Stable id (`userId`) | Entra `oid`, GitHub id, `sub` |
+| App-only caller | `appid`, `azp` or `client_id` (or `idtyp=app`), with no `upn`/`preferred_username` and no `nonce` |
+
+A principal with a `nonce` is an ID token from an interactive sign-in, so it is always a user, even when it
+also names the client it signed in through. An unverified email is never used as a name. allowedUsers rows
+can be keyed on either the user name or the stable id. Every other token claim (for example a provider's
+roles claim) reaches the app unchanged in the principal's `claims` array.
+
+An app-only caller is an API client for the rate limiter, API concurrency cap and egress cap whatever its
+client id looks like. Its name is the client id and its `x-ms-client-principal-idp` is `aad`, as for an Entra
+app.
+
+EasyAuth accepts a bearer token only when its `aud` is the provider's client id. When a provider issues
+machine tokens for a different audience (Zitadel uses the project id), add a second custom provider with the
+same `wellKnownOpenIdConfiguration` and that audience as its `clientId`; it is only used to validate tokens.
+
 #### Redirect URIs
 
 When using Craft's built-in auth, the Azure AD app registration must include these redirect URIs:
