@@ -96,6 +96,7 @@ public class EasyAuthPrincipalTests
     [Theory]
     [InlineData("appid")]
     [InlineData("azp")]
+    [InlineData("client_id")]
     public void AppOnlyToken_IsDetectedFromTheClientIdClaim(string claimType)
     {
         var claims = EasyAuthPrincipal.ExtractClaims(WithClaims((claimType, "client-abc")));

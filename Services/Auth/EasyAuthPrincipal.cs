@@ -131,8 +131,10 @@ public static class EasyAuthPrincipal
                     case "http://schemas.microsoft.com/identity/claims/objectidentifier":
                         oid ??= val;
                         break;
+                    // client_id is the RFC 9068 JWT access-token claim; providers such as Zitadel send it without azp.
                     case "appid":
                     case "azp":
+                    case "client_id":
                         appId ??= val;
                         break;
                     case "idtyp":

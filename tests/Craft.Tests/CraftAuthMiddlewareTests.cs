@@ -100,6 +100,25 @@ public class CraftAuthMiddlewareTests
     }
 
     [Fact]
+    public async Task ClientIdOnlyAccessToken_BecomesAnApiClient()
+    {
+        // The claims a Zitadel client-credentials JWT reaches Craft with: RFC 9068 client_id, no azp or idtyp.
+        var lookup = new RoleLookup(AdminRoles);
+        var context = Request(EasyAuthHeader(
+            ("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier", "402010024374739503"),
+            ("aud", "402010003789095471"), ("client_id", "6140fd71-fe1a-49d5-a886-fa4b32c88309")));
+        context.Request.Headers["x-ms-client-principal-idp"] = "zitadelapi";
+
+        Assert.True(await Normalise(context, lookup));
+
+        Assert.Equal("aad", context.Request.Headers["x-ms-client-principal-idp"].ToString());
+        Assert.Equal("6140fd71-fe1a-49d5-a886-fa4b32c88309", context.Request.Headers["x-ms-client-principal-name"].ToString());
+        Assert.Equal("zitadelapi", Principal(context).GetProperty("identityProvider").GetString());
+        Assert.True(CallerClassifier.IsApiClient(context));
+        Assert.Empty(lookup.Calls);
+    }
+
+    [Fact]
     public async Task SignedInUser_IsAuthorisedAndKeepsItsOwnIdentity()
     {
         var lookup = new RoleLookup(AdminRoles);
