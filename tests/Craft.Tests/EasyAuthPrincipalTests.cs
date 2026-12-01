@@ -126,6 +126,71 @@ public class EasyAuthPrincipalTests
         Assert.Equal("user@contoso.com", claims.Upn);
     }
 
+    private const string SubClaim = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier";
+    private const string EmailClaim = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress";
+    private const string OidClaim = "http://schemas.microsoft.com/identity/claims/objectidentifier";
+
+    [Theory]
+    [InlineData(SubClaim)]
+    [InlineData("sub")]
+    public void Sub_IsTheStableIdWhenNoEntraOrGithubIdExists(string claimType)
+    {
+        var claims = EasyAuthPrincipal.ExtractClaims(WithClaims((claimType, "402010017680630319")));
+
+        Assert.Equal("402010017680630319", claims.ObjectId);
+    }
+
+    [Fact]
+    public void EntraOid_BeatsSub_WhicheverComesFirst()
+    {
+        // An Entra token carries both; its sub is pairwise per app, the oid is the user.
+        var claims = EasyAuthPrincipal.ExtractClaims(WithClaims((SubClaim, "pairwise-sub"), (OidClaim, "user-oid")));
+
+        Assert.Equal("user-oid", claims.ObjectId);
+    }
+
+    [Fact]
+    public void GithubId_BeatsSub_WhicheverComesFirst()
+    {
+        var claims = EasyAuthPrincipal.ExtractClaims(WithClaims((SubClaim, "other"), ("urn:github:id", "12345")));
+
+        Assert.Equal("12345", claims.ObjectId);
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("True")]
+    public void VerifiedEmail_IsExtracted(string verified)
+    {
+        var claims = EasyAuthPrincipal.ExtractClaims(WithClaims((EmailClaim, "a@b.com"), ("email_verified", verified)));
+
+        Assert.Equal("a@b.com", claims.Email);
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData(null)]
+    public void UnverifiedEmail_IsDropped(string? verified)
+    {
+        // allowedUsers rows are keyed on the name, so an address anyone can register must not become it.
+        var claims = EasyAuthPrincipal.ExtractClaims(verified is null
+            ? WithClaims(("email", "a@b.com"))
+            : WithClaims(("email", "a@b.com"), ("email_verified", verified)));
+
+        Assert.Null(claims.Email);
+    }
+
+    [Fact]
+    public void IdTokenNamingItsClient_IsAUser()
+    {
+        // An OIDC ID token carries a nonce and often azp/client_id; without a username it must still be a user.
+        var claims = EasyAuthPrincipal.ExtractClaims(WithClaims(
+            (SubClaim, "user-sub"), ("nonce", "n-1"), ("azp", "client-1"), ("client_id", "client-1")));
+
+        Assert.True(claims.IsIdToken);
+        Assert.False(claims.IsAppOnly);
+    }
+
     [Fact]
     public void EmptyClaimValues_AreNormalisedToNull()
     {

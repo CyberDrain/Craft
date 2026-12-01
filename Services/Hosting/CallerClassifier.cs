@@ -11,16 +11,28 @@ namespace Craft.Hosting;
 /// interactive Entra user is normalised to <c>azureStaticWebApps</c>. Both conditions are required so a
 /// stray <c>aad</c> idp on a non-GUID principal is never misread as an API client.
 /// </para>
+/// <para>
+/// A caller <see cref="CraftAuthMiddleware"/> itself recognised as app-only is flagged in
+/// <see cref="HttpContext.Items"/> and is an API client whatever its client id looks like, so OIDC providers
+/// whose client ids are not GUIDs get the same limits. The header rule covers principals that arrive already
+/// normalised.
+/// </para>
 /// </summary>
 public static class CallerClassifier
 {
+    /// <summary>The <see cref="HttpContext.Items"/> key <see cref="CraftAuthMiddleware"/> sets on an app-only caller.</summary>
+    public const string ApiClientItem = "Craft.ApiClient";
+
     /// <summary>
-    /// True when <paramref name="context"/> is an app-only API client (idp is <c>aad</c> and the
-    /// principal name parses as a GUID AppId). Depends on running after <see cref="CraftAuthMiddleware"/>.
+    /// True when <paramref name="context"/> is an app-only API client: flagged by <see cref="CraftAuthMiddleware"/>,
+    /// or idp is <c>aad</c> and the principal name parses as a GUID AppId. Depends on running after
+    /// <see cref="CraftAuthMiddleware"/>.
     /// </summary>
     public static bool IsApiClient(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (context.Items.ContainsKey(ApiClientItem)) return true;
 
         var idp = context.Request.Headers["x-ms-client-principal-idp"].ToString();
         if (!string.Equals(idp, "aad", StringComparison.OrdinalIgnoreCase)) return false;

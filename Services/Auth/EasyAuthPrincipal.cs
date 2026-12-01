@@ -9,7 +9,10 @@ namespace Craft.Auth;
 /// <param name="Upn">
 /// Authoritative user principal name, or <see langword="null"/> for an app-only token.
 /// </param>
-/// <param name="ObjectId">Entra object id of the user or service principal.</param>
+/// <param name="ObjectId">
+/// Stable id of the user or service principal: the Entra object id, else a provider's own id (GitHub), else the
+/// OIDC <c>sub</c>. Never a name the user can change.
+/// </param>
 /// <param name="AppId">Client application id, present on client-credentials tokens.</param>
 /// <param name="IdentityType">The <c>idtyp</c> claim — <c>"app"</c> for app-only tokens.</param>
 /// <param name="Login">
@@ -19,13 +22,18 @@ namespace Craft.Auth;
 /// id), so the hosted app can match on either the login or the id.
 /// </param>
 /// <param name="TenantId">The <c>tid</c> claim — the Entra tenant that issued the token.</param>
+/// <param name="Email">The email address, only when the token marks it <c>email_verified</c>.</param>
+/// <param name="IsIdToken">
+/// True when the principal carries a <c>nonce</c>, which only an OIDC ID token does: the caller signed in
+/// interactively, so it is a user even if the token also names the client it signed in through.
+/// </param>
 /// <param name="Roles">
 /// The <c>roles</c> claim values — app roles the issuing tenant assigned. Untrusted on their own: any tenant
 /// that consents a multi-tenant app can assign them, so they only count against a per-tenant allow-list.
 /// </param>
 public sealed record EasyAuthClaims(
     string? Upn, string? ObjectId, string? AppId, string? IdentityType, string? Login = null,
-    string? TenantId = null, IReadOnlyList<string>? Roles = null)
+    string? TenantId = null, IReadOnlyList<string>? Roles = null, string? Email = null, bool IsIdToken = false)
 {
     /// <summary>
     /// Whether this is an app-only (client-credentials) token rather than a signed-in user.
@@ -37,7 +45,7 @@ public sealed record EasyAuthClaims(
     /// evidence of an app identity.
     /// </remarks>
     public bool IsAppOnly =>
-        string.IsNullOrEmpty(Upn) &&
+        string.IsNullOrEmpty(Upn) && !IsIdToken &&
         (!string.IsNullOrEmpty(AppId) || string.Equals(IdentityType, "app", StringComparison.OrdinalIgnoreCase));
 }
 
@@ -106,6 +114,8 @@ public static class EasyAuthPrincipal
     public static EasyAuthClaims ExtractClaims(JsonElement root)
     {
         string? upn = null, preferredUsername = null, oid = null, appId = null, idtyp = null, login = null, tid = null;
+        string? sub = null, email = null;
+        bool emailVerified = false, hasNonce = false;
         List<string>? roles = null;
 
         if (root.ValueKind == JsonValueKind.Object &&
@@ -159,6 +169,22 @@ public static class EasyAuthPrincipal
                     case "urn:github:id":
                         oid ??= val;
                         break;
+                    // Standard OIDC claims, so a provider other than Entra or GitHub still yields a stable id,
+                    // a usable name and the ID-token signal. EasyAuth maps sub and email to the long names.
+                    case "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier":
+                    case "sub":
+                        sub ??= val;
+                        break;
+                    case "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress":
+                    case "email":
+                        email ??= val;
+                        break;
+                    case "email_verified":
+                        emailVerified = string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
+                        break;
+                    case "nonce":
+                        hasNonce = val.Length > 0;
+                        break;
                     default:
                         break;
                 }
@@ -169,6 +195,13 @@ public static class EasyAuthPrincipal
         // authoritative upn claim always wins when one is present.
         upn = string.IsNullOrEmpty(upn) ? preferredUsername : upn;
 
+        // sub is the last resort for the stable id: oid and the GitHub id win wherever they appear in the token.
+        oid = string.IsNullOrEmpty(oid) ? sub : oid;
+
+        // An unverified address must never name the user: allowedUsers rows are keyed on it, so anyone who can
+        // register that address at the provider would inherit its roles.
+        email = emailVerified ? email : null;
+
         return new EasyAuthClaims(
             string.IsNullOrEmpty(upn) ? null : upn,
             string.IsNullOrEmpty(oid) ? null : oid,
@@ -176,7 +209,9 @@ public static class EasyAuthPrincipal
             string.IsNullOrEmpty(idtyp) ? null : idtyp,
             string.IsNullOrEmpty(login) ? null : login,
             string.IsNullOrEmpty(tid) ? null : tid,
-            roles);
+            roles,
+            string.IsNullOrEmpty(email) ? null : email,
+            hasNonce);
     }
 
     /// <summary>
