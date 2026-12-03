@@ -158,6 +158,25 @@ public class LogRedactorTests
         Assert.DoesNotContain("contoso", text, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Information, false)]
+    [InlineData("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning, true)]
+    [InlineData("App.Quiet", LogLevel.Information, false)]
+    [InlineData("App.Quiet", LogLevel.Warning, true)]
+    [InlineData("Craft.Anything", LogLevel.Information, true)]
+    [InlineData("Craft.Anything", LogLevel.Debug, false)]
+    public void ConsoleSink_HonoursCategoryLevels(string category, LogLevel level, bool enabled)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration["App:FileLogging:Directory"] =
+            Path.Combine(Path.GetTempPath(), "craft-redact-" + Guid.NewGuid().ToString("N"));
+        builder.Configuration["Logging:LogLevel:App.Quiet"] = "Warning";
+        builder.AddCraftLogging();
+        using var services = builder.Services.BuildServiceProvider();
+
+        Assert.Equal(enabled, services.GetRequiredService<ILoggerFactory>().CreateLogger(category).IsEnabled(level));
+    }
+
     [Fact]
     public async Task Key_IsCreatedOnce_AndReusedOnTheNextStart()
     {
