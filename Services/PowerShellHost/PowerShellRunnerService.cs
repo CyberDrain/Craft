@@ -840,17 +840,17 @@ public class PowerShellRunnerService : IDisposable
         if (routeParams.ContainsKey("endpoint") && !routeParams.ContainsKey("CIPPEndpoint"))
             routeParams["CIPPEndpoint"] = routeParams["endpoint"];
 
-        // Synthesize x-ms-original-url if not present (Azure Functions injects this;
-        // ASP.NET Core doesn't). Many PowerShell functions rely on it.
+        // Set x-ms-original-url from the request itself (Azure Functions injects this;
+        // ASP.NET Core doesn't). Many PowerShell functions rely on it, so a value sent with
+        // the request is replaced, never passed through.
         // Force https — behind a reverse proxy (Docker/App Service) the inner scheme is http.
         var scheme = httpRequest.Headers.TryGetValue("X-Forwarded-Proto", out var proto) && proto.Count > 0
             ? proto[0]!
             : httpRequest.Scheme;
-        if (string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(scheme, "https", StringComparison.Ordinal))
             scheme = "https";
         var fullUrl = $"{scheme}://{httpRequest.Host}{httpRequest.Path}{httpRequest.QueryString}";
-        if (!headers.ContainsKey("x-ms-original-url"))
-            headers["x-ms-original-url"] = fullUrl;
+        headers["x-ms-original-url"] = fullUrl;
 
         return new Hashtable(StringComparer.OrdinalIgnoreCase)
         {
