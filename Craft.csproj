@@ -15,7 +15,7 @@
     -->
     <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.11" />
     <PackageReference Include="Cronos" Version="0.13.0" />
-    <PackageReference Include="Azure.Data.Tables" Version="12.11.0" />
+    <PackageReference Include="Azure.Data.Tables" Version="12.13.0" />
   </ItemGroup>
 
   <!--
