@@ -45,6 +45,8 @@ jobs:
   # Runs before build so a formatting-only mistake fails in ~30s instead of after the E2E suite.
   lint:
     name: lint (format + analyzers)
+    # A PR from this repo's dev re-tests the commit the push run on dev already covers.
+    if: github.event_name != 'pull_request' || github.head_ref != 'dev' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -74,6 +76,8 @@ jobs:
 
   build:
     name: build + unit tests (AzureTables)
+    # A PR from this repo's dev re-tests the commit the push run on dev already covers.
+    if: github.event_name != 'pull_request' || github.head_ref != 'dev' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
