@@ -52,6 +52,31 @@ public class FileLoggerProviderTests
         }
     }
 
+    [Fact]
+    public void AnUnwritableLogDirectory_DoesNotThrow_AndLoggingResumesOnceItIsWritable()
+    {
+        // A file where the log directory should be makes every create/open fail, like a read-only volume.
+        var blocker = Path.GetTempFileName();
+        var dir = Path.Combine(blocker, "logs");
+        var provider = new FileLoggerProvider(new FileLoggingSettings { Directory = dir }) { ReopenIntervalMs = 0 };
+        try
+        {
+            provider.WriteLine("lost", null);
+            provider.ForceRotate(); // consumer barrier: "lost" has been handled once this returns
+            File.Delete(blocker);
+            provider.WriteLine("kept", null);
+            provider.Dispose();
+
+            Assert.Equal(["kept"], File.ReadAllLines(Path.Combine(dir, "craft.log")));
+        }
+        finally
+        {
+            provider.Dispose();
+            if (Directory.Exists(blocker)) Directory.Delete(blocker, recursive: true);
+            File.Delete(blocker);
+        }
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         for (var seen = Volatile.Read(ref target); value > seen; seen = Volatile.Read(ref target))

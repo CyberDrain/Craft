@@ -30,6 +30,10 @@ public sealed class FileLoggerProvider : ILoggerProvider
 
     private StreamWriter? _writer;
     private long _currentFileSize;
+    private long _lastOpenFailure;
+
+    /// <summary>How long to wait after the log file could not be opened or written before trying again.</summary>
+    internal int ReopenIntervalMs { get; init; } = 60_000;
 
     internal const int QueueCapacity = 50_000;
 
@@ -49,8 +53,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
         _timestampFormat = settings.TimestampFormat;
         _includeCategory = settings.IncludeCategory;
 
-        Directory.CreateDirectory(_directory);
-        OpenCurrentFile();
+        TryOpenCurrentFile();
 
         _channel = Channel.CreateBounded<LogItem>(new BoundedChannelOptions(QueueCapacity)
         {
@@ -136,7 +139,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
                 }
                 if (Interlocked.Exchange(ref _dropped, 0) is var dropped and > 0)
                     WriteToFile($"{DateTime.UtcNow.ToString(_timestampFormat, CultureInfo.InvariantCulture)} [WRN] Dropped {dropped} log lines: the log queue was full", null);
-                try { _writer?.Flush(); } catch { }
+                try { _writer?.Flush(); } catch (IOException ex) { FileUnavailable(ex); } catch { }
             }
         }
         catch { /* logging failures must never crash the host */ }
@@ -147,7 +150,12 @@ public sealed class FileLoggerProvider : ILoggerProvider
     {
         try
         {
-            if (_writer == null) return;
+            if (_writer == null)
+            {
+                if (Environment.TickCount64 - _lastOpenFailure < ReopenIntervalMs) return;
+                TryOpenCurrentFile();
+                if (_writer == null) return;
+            }
             line = LogRedactor.Redact(line);
             if (exceptionLine != null) exceptionLine = LogRedactor.Redact(exceptionLine);
             _writer.WriteLine(line);
@@ -162,7 +170,28 @@ public sealed class FileLoggerProvider : ILoggerProvider
             if (_currentFileSize >= _maxFileBytes)
                 Rotate();
         }
+        catch (IOException ex) { FileUnavailable(ex); }
         catch { /* don't let logging failures crash the app */ }
+    }
+
+    // A read-only or missing log volume (App Service /home during storage failover) must not stop the host:
+    // console logging carries on and the file is retried every ReopenIntervalMs.
+    private void TryOpenCurrentFile()
+    {
+        try
+        {
+            Directory.CreateDirectory(_directory);
+            OpenCurrentFile();
+        }
+        catch (Exception ex) { FileUnavailable(ex); }
+    }
+
+    private void FileUnavailable(Exception ex)
+    {
+        try { _writer?.Dispose(); } catch { }
+        _writer = null;
+        _lastOpenFailure = Environment.TickCount64;
+        try { Console.Error.WriteLine($"[Craft] File logging to {CurrentFilePath} is unavailable, retrying in {ReopenIntervalMs / 1000}s: {ex.Message}"); } catch { }
     }
 
     private void OpenCurrentFile()
@@ -176,7 +205,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
 
     private void Rotate()
     {
-        _writer?.Dispose();
+        try { _writer?.Dispose(); } catch { }
         _writer = null;
 
         try
@@ -205,7 +234,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
             // Rotation failed (file locked, etc.) — continue writing to current file
         }
 
-        OpenCurrentFile();
+        TryOpenCurrentFile();
     }
 
     // ── Inner logger class ────────────────────────────────────────────
