@@ -335,6 +335,15 @@
       // Example (CIPP): "New-CippCoreRequest"
       // "MeEndpointHandler": ""
 
+      // Header the caller's identity is taken from. Default = the EasyAuth principal, the only identity header
+      // trusted unless changed. Off Azure, name the header an authenticating reverse proxy (oauth2-proxy and the
+      // like) sets to the JWT it validated, e.g. "Authorization"; caller-supplied x-ms-client-principal* headers
+      // are then dropped. As behind EasyAuth, Craft must be reachable only through the proxy.
+      // "IdentityHeader": "x-ms-client-principal",
+
+      // With a JWT IdentityHeader, /.auth/logout redirects here; {0} = escaped local path to return to.
+      // "SignOutUrl": "/oauth2/sign_out?rd={0}"
+
       // ── Production auth is configured via environment variables or KV references: ──
       // WEBSITE_AUTH_CLIENT_ID           = Azure AD app registration client ID
       // AUTH_SECRET                      = Azure AD client secret

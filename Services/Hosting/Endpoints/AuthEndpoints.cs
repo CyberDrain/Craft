@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Text.Json;
+using Craft.Auth;
 using Craft.Configuration;
 using Craft.Services;
 
@@ -27,21 +28,36 @@ public static class AuthEndpoints
         ArgumentNullException.ThrowIfNull(logger);
 
         var isDevelopment = app.Environment.IsDevelopment();
+        var behindTrustedProxy = settings.Auth.IdentityFromJwt;
 
-        // In production EasyAuth serves /.auth/me at the edge, so this handler is shadowed and only
-        // ever runs locally — where it lets the SPA boot without a login.
-        app.MapGet("/.auth/me", () => Results.Json(new
+        // Under EasyAuth the platform serves /.auth/me at the edge, so this handler is shadowed and only ever runs
+        // locally — where it lets the SPA boot without a login. Behind a trusted proxy it is the real endpoint and
+        // reports the principal CraftAuthMiddleware resolved from the proxy's token.
+        app.MapGet("/.auth/me", (HttpContext context) => Results.Json(new
         {
-            clientPrincipal = isDevelopment
-                ? new
-                {
-                    identityProvider = settings.Auth.DevIdentityProvider,
-                    userId = settings.Auth.DevUserId,
-                    userDetails = settings.Auth.DevUserDetails,
-                    userRoles = settings.Auth.DevRoles.ToArray(),
-                }
-                : null,
+            clientPrincipal = behindTrustedProxy
+                ? (object?)ResolvedPrincipal(context)
+                : isDevelopment
+                    ? new
+                    {
+                        identityProvider = settings.Auth.DevIdentityProvider,
+                        userId = settings.Auth.DevUserId,
+                        userDetails = settings.Auth.DevUserDetails,
+                        userRoles = settings.Auth.DevRoles.ToArray(),
+                    }
+                    : null,
         }));
+
+        if (behindTrustedProxy)
+        {
+            // The proxy signs a user in before any request reaches Craft, so an EasyAuth-style login link only has to
+            // send them on, and logout hands over to the proxy's own sign-out.
+            app.MapGet("/.auth/login/{provider}", (string? post_login_redirect_uri) =>
+                Results.Redirect(LocalPathOrRoot(post_login_redirect_uri)));
+            app.MapGet("/.auth/logout", (string? post_logout_redirect_uri) =>
+                Results.Redirect(settings.Auth.SignOutUrl.Replace(
+                    "{0}", Uri.EscapeDataString(LocalPathOrRoot(post_logout_redirect_uri)), StringComparison.Ordinal)));
+        }
 
         if (meIsNative)
         {
@@ -105,4 +121,37 @@ public static class AuthEndpoints
     /// </summary>
     public static string MeRoute(CraftSettings settings) =>
         string.IsNullOrEmpty(settings.Auth.MeEndpointFunction) ? "me" : settings.Auth.MeEndpointFunction;
+
+    /// <summary>
+    /// <paramref name="target"/> when it is a path on this site, else <c>/</c>, so a redirect parameter can never send
+    /// the browser to another host (<c>//evil</c> and <c>/\evil</c> are host references to a browser).
+    /// </summary>
+    internal static string LocalPathOrRoot(string? target) =>
+        !string.IsNullOrEmpty(target) && target[0] == '/' &&
+        (target.Length == 1 || (target[1] != '/' && target[1] != '\\'))
+            ? target
+            : "/";
+
+    /// <summary>
+    /// The SWA principal <see cref="CraftAuthMiddleware"/> resolved for this request, or <see langword="null"/> when the
+    /// caller is anonymous or its token named no identity Craft recognises.
+    /// </summary>
+    internal static JsonElement? ResolvedPrincipal(HttpContext context)
+    {
+        var header = context.Request.Headers["x-ms-client-principal"].ToString();
+        if (string.IsNullOrEmpty(header)) return null;
+
+        using var document = EasyAuthPrincipal.Decode(header);
+        var root = document.RootElement;
+        if (EasyAuthPrincipal.NeedsTransform(root) || !root.TryGetProperty("userRoles", out _)) return null;
+
+        // The token's claims stay on the request for the app; /.auth/me reports only the SWA fields.
+        return JsonSerializer.SerializeToElement(new
+        {
+            identityProvider = root.GetProperty("identityProvider").GetString(),
+            userId = root.GetProperty("userId").GetString(),
+            userDetails = root.GetProperty("userDetails").GetString(),
+            userRoles = root.GetProperty("userRoles").Clone(),
+        });
+    }
 }

@@ -899,6 +899,89 @@ when `AllowAllTenantUsers` is `false`. Roles the tenant is not trusted with are 
 the allowedUsers cache, so changes apply within 5 minutes or on `AuthBridge.InvalidateUsers()`. A token
 only picks up an assignment change at its next refresh or sign-in.
 
+#### Other OpenID Connect providers
+
+Any OpenID Connect provider (Zitadel, Keycloak, Auth0, …) works through EasyAuth: add it under
+`identityProviders.customOpenIdConnectProviders` in the site's `authsettingsV2` and leave the setup wizard
+off. Craft reads standard claims from the principal EasyAuth hands it:
+
+| | Taken from, first match wins |
+|---|---|
+| User name (`userDetails`) | `upn`, `preferred_username`, GitHub login, `email` when `email_verified` is true, the stable id |
+| Stable id (`userId`) | Entra `oid`, GitHub id, `sub` |
+| App-only caller | `appid`, `azp` or `client_id` (or `idtyp=app`), with no `upn`/`preferred_username` and no `nonce` |
+
+A principal with a `nonce` is an ID token from an interactive sign-in, so it is always a user, even when it
+also names the client it signed in through. An unverified email is never used as a name. allowedUsers rows
+can be keyed on either the user name or the stable id. Every other token claim (for example a provider's
+roles claim) reaches the app unchanged in the principal's `claims` array.
+
+An app-only caller is an API client for the rate limiter, API concurrency cap and egress cap whatever its
+client id looks like. Its name is the client id and its `x-ms-client-principal-idp` is `aad`, as for an Entra
+app.
+
+EasyAuth accepts a bearer token only when its `aud` is the provider's client id. When a provider issues
+machine tokens for a different audience (Zitadel uses the project id), add a second custom provider with the
+same `wellKnownOpenIdConfiguration` and that audience as its `clientId`; it is only used to validate tokens.
+
+#### Without EasyAuth: behind an OpenID Connect proxy
+
+`Auth.IdentityHeader` names the one request header Craft takes the caller's identity from. The default,
+`x-ms-client-principal`, is the EasyAuth principal: nothing else is trusted unless it is changed.
+
+Off Azure, put an authenticating reverse proxy in front of Craft (oauth2-proxy, or anything that validates tokens and
+sets a JWT header the same way) and set `IdentityHeader` to the header it sets, e.g. `Authorization`
+(`App__Auth__IdentityHeader=Authorization`). With a JWT header:
+
+- The JWT in that header becomes the principal (a `Bearer ` prefix is optional), through the same claim rules as
+  above, so users, app-only callers, allowedUsers roles and API limits behave as under EasyAuth. Craft does not check
+  the token's signature: the proxy must have validated it and set the header itself.
+- `x-ms-client-principal*` headers are removed from every request: nothing in front strips a caller's own copy.
+- `/.auth/me` reports the principal, `/.auth/login/<provider>` redirects to its `post_login_redirect_uri` (a local
+  path only), and `/.auth/logout` redirects to `Auth.SignOutUrl` (`{0}` = the escaped local path to return to;
+  default oauth2-proxy's `/oauth2/sign_out?rd={0}`).
+
+As behind EasyAuth, Craft must be reachable only through the proxy: anything that can reach it directly can present
+any identity.
+
+oauth2-proxy sets `Authorization` with its alpha configuration (`--alpha-config`). A header it injects replaces any
+copy the caller sent:
+
+```yaml
+server:
+  bindAddress: "0.0.0.0:4180"     # alpha config ignores --http-address; without this the proxy exits
+upstreamConfig:
+  upstreams:
+    - id: craft
+      path: /
+      uri: http://craft:8080/
+injectRequestHeaders:
+  - name: Authorization
+    values:
+      - claimSource:
+          claim: id_token                  # a browser user's ID token, or an API caller's validated bearer token
+          prefix: "Bearer "
+providers:
+  - id: idp
+    provider: oidc
+    clientID: "${OIDC_CLIENT_ID}"          # quoted: an all-digit id (Zitadel) is otherwise read as a number
+    clientSecret: "${OIDC_CLIENT_SECRET}"
+    scope: openid profile email
+    code_challenge_method: S256
+    oidcConfig:
+      issuerURL: https://idp.example
+```
+
+Then set, as flags or environment variables: `--skip-jwt-bearer-tokens=true` (validate and pass through API callers'
+bearer JWTs), `--extra-jwt-issuers=<issuer>=<audience>` (audiences accepted besides the proxy's client id; Zitadel:
+the project id), `--bearer-token-login-fallback=false` (an invalid bearer token gets 403, not a login) and
+`--api-route=^/api/` (an unauthenticated API call gets 401, not a login redirect).
+
+Signing out of the proxy leaves the provider's own session, so the next request signs the user straight back in.
+For a full sign-out point `SignOutUrl` at the provider's end-session endpoint through the proxy, for example
+`/oauth2/sign_out?rd=<end_session_endpoint>?post_logout_redirect_uri=<site>` (oauth2-proxy needs that host in
+`--whitelist-domain`).
+
 #### Redirect URIs
 
 When using Craft's built-in auth, the Azure AD app registration must include these redirect URIs:

@@ -492,7 +492,8 @@ public class CacheService : IDisposable
         _index.Clear();
         _refreshingKeys.Clear();
         Interlocked.Exchange(ref _memBytes, 0);   // all bodies dropped with the index
-        _logger.LogInformation("All response caches invalidated ({Count} entries)", count);
+        // Every write to a native or PowerShell endpoint lands here, so an empty cache is not worth a log line
+        if (count > 0) _logger.LogInformation("All response caches invalidated ({Count} entries)", count);
     }
 
     /// <summary>

@@ -179,12 +179,11 @@ public static class CraftHostBuilderExtensions
             d.ServiceType == typeof(ILoggerProvider) && d.ImplementationType == typeof(ConsoleLoggerProvider)));
         services.AddSingleton<ConsoleLoggerProvider>();
         services.AddSingleton<ILoggerProvider>(sp =>
-            new RedactingConsoleLoggerProvider(sp.GetRequiredService<ConsoleLoggerProvider>()));
+            new RedactingConsoleLoggerProvider(sp.GetRequiredService<ConsoleLoggerProvider>(),
+                level > LogLevel.Debug ? LogLevel.Information : LogLevel.Trace));
 
         if (level > LogLevel.Debug)
         {
-            builder.Logging.AddFilter<RedactingConsoleLoggerProvider>(l => l >= LogLevel.Information);
-
             // Framework logging is noise at Information and above.
             builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
             builder.Logging.AddFilter("Microsoft.Hosting", LogLevel.Warning);

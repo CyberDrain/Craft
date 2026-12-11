@@ -5,3 +5,19 @@ updates:
     target-branch: "dev"
     schedule:
       interval: "weekly"
+  - package-ecosystem: "nuget"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+    groups:
+      nuget:
+        patterns: ["*"]
+    ignore:
+      # Majors follow TargetFramework (the 11.0 packages and PowerShell 7.7 need net11.0); move them together.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.PowerShell.SDK"
+        update-types: ["version-update:semver-minor"]
+      # Must equal the version Microsoft.PowerShell.SDK depends on (CraftAddType=false); they move with the SDK.
+      - dependency-name: "Microsoft.CodeAnalysis.*"

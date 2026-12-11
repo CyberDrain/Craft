@@ -28,6 +28,15 @@ public class CallerClassifierTests
     }
 
     [Fact]
+    public void CallerFlaggedByTheAuthMiddleware_IsApi_WhateverItsClientId()
+    {
+        var context = Request(idp: "aad", name: "api-client-1");
+        context.Items[CallerClassifier.ApiClientItem] = true;
+
+        Assert.True(CallerClassifier.IsApiClient(context));
+    }
+
+    [Fact]
     public void InteractiveEntraUser_IsNotApi()
     {
         // A signed-in user is normalised to azureStaticWebApps with a UPN, never aad + GUID.

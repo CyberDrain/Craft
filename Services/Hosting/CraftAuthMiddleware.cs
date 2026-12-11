@@ -34,19 +34,36 @@ public static class CraftAuthMiddleware
         ArgumentNullException.ThrowIfNull(logger);
 
         var isDevelopment = app.Environment.IsDevelopment();
+        var jwtHeader = settings.Auth.IdentityFromJwt ? settings.Auth.IdentityHeader : null;
+        if (jwtHeader is not null)
+            logger.LogInformation("[Auth] Identity comes from the JWT in {Header}; client-supplied principal headers are dropped", jwtHeader);
 
         app.Use(async (context, next) =>
         {
             var authStart = CacheProfiler.Enabled ? Stopwatch.GetTimestamp() : 0;
             var path = context.Request.Path.Value ?? "";
 
-            if (DropLoopbackPrincipal(context, isDevelopment))
+            if (jwtHeader is not null)
+            {
+                // No EasyAuth in front, so nothing upstream strips these: any copy came from the caller.
+                if (RemovePrincipalHeaders(context))
+                    logger.LogWarning("[Auth] Dropped client-supplied principal headers on a request to {Path}", path);
+            }
+            else if (DropLoopbackPrincipal(context, isDevelopment))
+            {
                 logger.LogWarning("[Auth] Dropped principal headers from a loopback connection to {Path}", path);
+            }
 
-            if (EasyAuthPrincipal.ShouldSkipInjection(path))
+            // Behind a proxy /.auth/me is Craft's own endpoint and reports the principal resolved here.
+            if (EasyAuthPrincipal.ShouldSkipInjection(path) && !(jwtHeader is not null && path == "/.auth/me"))
             {
                 await next();
                 return;
+            }
+
+            if (jwtHeader is not null && EasyAuthPrincipal.FromBearerToken(context.Request.Headers[jwtHeader].ToString()) is { } proxyPrincipal)
+            {
+                context.Request.Headers["x-ms-client-principal"] = proxyPrincipal;
             }
 
             var hasPrincipal =
@@ -85,6 +102,13 @@ public static class CraftAuthMiddleware
             !IPAddress.IsLoopback(peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer))
             return false;
 
+        return RemovePrincipalHeaders(context);
+    }
+
+    /// <summary>Removes every <c>x-ms-client-principal*</c> header.</summary>
+    /// <returns><see langword="true"/> when headers were removed.</returns>
+    internal static bool RemovePrincipalHeaders(HttpContext context)
+    {
         var names = context.Request.Headers.Keys
             .Where(k => k.StartsWith("x-ms-client-principal", StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var name in names) context.Request.Headers.Remove(name);
@@ -122,20 +146,23 @@ public static class CraftAuthMiddleware
                     root, realIdp, claims.ObjectId ?? claims.AppId, claims.AppId, Array.Empty<string>());
                 context.Request.Headers["x-ms-client-principal-idp"] = "aad";
                 context.Request.Headers["x-ms-client-principal-name"] = claims.AppId;
+                context.Items[CallerClassifier.ApiClientItem] = true;
                 return true;
             }
 
-            // A signed-in interactive user: an Entra UPN, or a provider login (e.g. GitHub) for a
-            // principal that carries no UPN. Both are resolved against the allowedUsers table and
-            // normalised to the same SWA shape; a UPN wins if a principal somehow carries both. A
-            // principal with neither (an unrecognised provider) passes through untouched, exactly as
-            // before. For a login-only principal, ObjectId holds the provider's numeric id, so userId
-            // and userDetails together let the hosted app match on either the id or the login.
-            var userName = !string.IsNullOrEmpty(claims.Upn) ? claims.Upn : claims.Login;
+            // A signed-in interactive user, named by the first of: an Entra UPN (or preferred_username), a
+            // provider login (GitHub), a verified email, or the stable id (an OIDC sub). All are resolved
+            // against the allowedUsers table and normalised to the same SWA shape. A principal with none of
+            // them passes through untouched. ObjectId holds the stable id, so userId and userDetails
+            // together let the hosted app match on either the id or the name.
+            var userName = !string.IsNullOrEmpty(claims.Upn) ? claims.Upn
+                : !string.IsNullOrEmpty(claims.Login) ? claims.Login
+                : !string.IsNullOrEmpty(claims.Email) ? claims.Email
+                : claims.ObjectId;
             if (string.IsNullOrEmpty(userName)) return true;
 
-            // Resolve roles by the display name AND the stable object id (a GitHub user's numeric id,
-            // an Entra user's oid), so an allowedUsers row keyed on either one grants the user its roles.
+            // Resolve roles by the display name AND the stable object id (an Entra oid, a GitHub numeric id
+            // or an OIDC sub), so an allowedUsers row keyed on either one grants the user its roles.
             var roles = await resolveUserRoles(new[] { userName, claims.ObjectId }, claims);
             if (roles is null)
             {

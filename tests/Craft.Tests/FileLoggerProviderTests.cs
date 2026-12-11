@@ -52,6 +52,38 @@ public class FileLoggerProviderTests
         }
     }
 
+    [Fact]
+    public void AnUnwritableLogFile_WritesToTheFallback_AndMovesItBackAsTheNewestFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"craft-log-{Guid.NewGuid():N}");
+        var dir = Path.Combine(root, "logs");
+        var fallback = Path.Combine(root, "fallback");
+        Directory.CreateDirectory(dir);
+        File.WriteAllLines(Path.Combine(dir, "craft.1.log"), ["old"]);
+        Directory.CreateDirectory(Path.Combine(dir, "craft.log")); // a directory where the log file goes: every open fails
+        var provider = new FileLoggerProvider(new FileLoggingSettings { Directory = dir }, Microsoft.Extensions.Logging.LogLevel.Information, fallback) { ReopenIntervalMs = 0 };
+        try
+        {
+            provider.WriteLine("during", null);
+            provider.ForceRotate(); // consumer barrier, and leaves two fallback files to move back
+            Assert.Equal(fallback, provider.LogDirectory);
+            Directory.Delete(Path.Combine(dir, "craft.log"));
+            provider.WriteLine("after", null);
+            provider.Dispose();
+
+            Assert.Equal(dir, provider.LogDirectory);
+            Assert.Equal(["after"], File.ReadAllLines(Path.Combine(dir, "craft.log")));
+            Assert.Equal(["during"], File.ReadAllLines(Path.Combine(dir, "craft.1.log")));
+            Assert.Equal(["old"], File.ReadAllLines(Path.Combine(dir, "craft.3.log")));
+            Assert.Empty(Directory.GetFiles(fallback));
+        }
+        finally
+        {
+            provider.Dispose();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         for (var seen = Volatile.Read(ref target); value > seen; seen = Volatile.Read(ref target))

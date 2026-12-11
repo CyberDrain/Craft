@@ -100,6 +100,66 @@ public class CraftAuthMiddlewareTests
     }
 
     [Fact]
+    public async Task ClientIdOnlyAccessToken_BecomesAnApiClient()
+    {
+        // The claims a Zitadel client-credentials JWT reaches Craft with: RFC 9068 client_id, no azp or idtyp.
+        var lookup = new RoleLookup(AdminRoles);
+        var context = Request(EasyAuthHeader(
+            ("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier", "402010024374739503"),
+            ("aud", "402010003789095471"), ("client_id", "api-client-1")));
+        context.Request.Headers["x-ms-client-principal-idp"] = "zitadelapi";
+
+        Assert.True(await Normalise(context, lookup));
+
+        Assert.Equal("aad", context.Request.Headers["x-ms-client-principal-idp"].ToString());
+        Assert.Equal("api-client-1", context.Request.Headers["x-ms-client-principal-name"].ToString());
+        Assert.Equal("402010024374739503", Principal(context).GetProperty("userId").GetString());
+        Assert.Equal("zitadelapi", Principal(context).GetProperty("identityProvider").GetString());
+        Assert.True(CallerClassifier.IsApiClient(context));
+        Assert.Empty(lookup.Calls);
+    }
+
+    private const string SubClaim = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier";
+
+    [Theory]
+    [InlineData("true", "a@b.com")]
+    [InlineData("false", "user-sub")]
+    public async Task OidcUserWithoutUsername_IsNamedByVerifiedEmailElseSub(string verified, string expectedName)
+    {
+        var lookup = new RoleLookup(AdminRoles);
+        var context = Request(EasyAuthHeader(
+            (SubClaim, "user-sub"), ("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress", "a@b.com"),
+            ("email_verified", verified), ("nonce", "n-1"), ("azp", "client-1"), ("client_id", "client-1")));
+        context.Request.Headers["x-ms-client-principal-idp"] = "zitadel";
+
+        Assert.True(await Normalise(context, lookup));
+
+        Assert.Equal("azureStaticWebApps", context.Request.Headers["x-ms-client-principal-idp"].ToString());
+        Assert.Equal(expectedName, context.Request.Headers["x-ms-client-principal-name"].ToString());
+        var principal = Principal(context);
+        Assert.Equal("user-sub", principal.GetProperty("userId").GetString());
+        Assert.Equal(expectedName, principal.GetProperty("userDetails").GetString());
+        Assert.Equal(new string?[] { expectedName, "user-sub" }, Assert.Single(lookup.Calls));
+        Assert.False(CallerClassifier.IsApiClient(context));
+    }
+
+    [Fact]
+    public async Task EntraUser_KeepsUpnAndOid_OverSubAndEmail()
+    {
+        var lookup = new RoleLookup(AdminRoles);
+        var context = Request(EasyAuthHeader(
+            (SubClaim, "pairwise-sub"), ("upn", "a@b.com"), (OidClaim, "user-oid"),
+            ("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress", "other@b.com"), ("nonce", "n-1")));
+
+        Assert.True(await Normalise(context, lookup));
+
+        var principal = Principal(context);
+        Assert.Equal("a@b.com", principal.GetProperty("userDetails").GetString());
+        Assert.Equal("user-oid", principal.GetProperty("userId").GetString());
+        Assert.Equal(UserIdentifiers, Assert.Single(lookup.Calls));
+    }
+
+    [Fact]
     public async Task SignedInUser_IsAuthorisedAndKeepsItsOwnIdentity()
     {
         var lookup = new RoleLookup(AdminRoles);

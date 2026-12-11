@@ -20,7 +20,9 @@ namespace Craft.Hosting;
 /// </summary>
 public sealed class FileLoggerProvider : ILoggerProvider
 {
-    private readonly string _directory;
+    private readonly string _primaryDirectory;
+    private readonly string _fallbackDirectory;
+    private string _directory;
     private readonly string _filePrefix;
     private readonly long _maxFileBytes;
     private readonly int _maxFileCount;
@@ -30,6 +32,10 @@ public sealed class FileLoggerProvider : ILoggerProvider
 
     private StreamWriter? _writer;
     private long _currentFileSize;
+    private long _lastOpenFailure;
+
+    /// <summary>How long to wait after the log file could not be opened or written before trying again.</summary>
+    internal int ReopenIntervalMs { get; init; } = 60_000;
 
     internal const int QueueCapacity = 50_000;
 
@@ -40,8 +46,12 @@ public sealed class FileLoggerProvider : ILoggerProvider
     private readonly record struct LogItem(string Line, string? ExLine, TaskCompletionSource? RotateSignal);
 
     public FileLoggerProvider(FileLoggingSettings settings, LogLevel minLevel = LogLevel.Information)
+        : this(settings, minLevel, Path.Combine(Path.GetTempPath(), "craft-logs")) { }
+
+    internal FileLoggerProvider(FileLoggingSettings settings, LogLevel minLevel, string fallbackDirectory)
     {
-        _directory = settings.ResolvedDirectory;
+        _primaryDirectory = _directory = settings.ResolvedDirectory;
+        _fallbackDirectory = fallbackDirectory;
         _filePrefix = settings.FilePrefix;
         _maxFileBytes = settings.MaxFileSizeMB * 1024L * 1024L;
         _maxFileCount = settings.MaxFileCount;
@@ -49,8 +59,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
         _timestampFormat = settings.TimestampFormat;
         _includeCategory = settings.IncludeCategory;
 
-        Directory.CreateDirectory(_directory);
-        OpenCurrentFile();
+        TryOpenCurrentFile();
 
         _channel = Channel.CreateBounded<LogItem>(new BoundedChannelOptions(QueueCapacity)
         {
@@ -136,7 +145,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
                 }
                 if (Interlocked.Exchange(ref _dropped, 0) is var dropped and > 0)
                     WriteToFile($"{DateTime.UtcNow.ToString(_timestampFormat, CultureInfo.InvariantCulture)} [WRN] Dropped {dropped} log lines: the log queue was full", null);
-                try { _writer?.Flush(); } catch { }
+                try { _writer?.Flush(); } catch (IOException) { FileUnavailable(); } catch { }
             }
         }
         catch { /* logging failures must never crash the host */ }
@@ -147,6 +156,8 @@ public sealed class FileLoggerProvider : ILoggerProvider
     {
         try
         {
+            if ((_writer == null || _directory != _primaryDirectory) && Environment.TickCount64 - _lastOpenFailure >= ReopenIntervalMs)
+                TryOpenCurrentFile();
             if (_writer == null) return;
             line = LogRedactor.Redact(line);
             if (exceptionLine != null) exceptionLine = LogRedactor.Redact(exceptionLine);
@@ -162,8 +173,68 @@ public sealed class FileLoggerProvider : ILoggerProvider
             if (_currentFileSize >= _maxFileBytes)
                 Rotate();
         }
+        catch (IOException) { FileUnavailable(); }
         catch { /* don't let logging failures crash the app */ }
     }
+
+    // A read-only or missing log volume (App Service /home during storage failover) must not stop the host:
+    // logs go to the fallback directory, the primary is retried every ReopenIntervalMs, and once it is
+    // writable the fallback files are moved in as the newest of the rotated set.
+    private void TryOpenCurrentFile()
+    {
+        try
+        {
+            Directory.CreateDirectory(_primaryDirectory);
+            if (_directory != _primaryDirectory)
+            {
+                new FileStream(LogPath(_primaryDirectory, 0), FileMode.Append, FileAccess.Write, FileShare.Read).Dispose();
+                try { _writer?.Dispose(); } catch { }
+                _writer = null;
+                MoveFallbackLogs();
+                _directory = _primaryDirectory;
+            }
+            OpenCurrentFile();
+        }
+        catch (Exception ex)
+        {
+            _lastOpenFailure = Environment.TickCount64;
+            if (_writer != null) return; // still writing to the fallback
+            try { Console.Error.WriteLine($"[Craft] Cannot write logs to {_primaryDirectory}, using {_fallbackDirectory} until it is writable: {ex.Message}"); } catch { }
+            try
+            {
+                _directory = _fallbackDirectory;
+                Directory.CreateDirectory(_fallbackDirectory);
+                OpenCurrentFile();
+            }
+            catch { _writer = null; }
+        }
+    }
+
+    private void FileUnavailable()
+    {
+        try { _writer?.Dispose(); } catch { }
+        _writer = null;
+        if (Environment.TickCount64 - _lastOpenFailure >= ReopenIntervalMs) TryOpenCurrentFile();
+    }
+
+    // Fallback files are newer than everything in the primary, so shift the primary set up by their count.
+    private void MoveFallbackLogs()
+    {
+        var count = 0;
+        while (count <= _maxFileCount && File.Exists(LogPath(_fallbackDirectory, count))) count++;
+        for (var i = _maxFileCount; i >= 0 && count > 0; i--)
+        {
+            var src = LogPath(_primaryDirectory, i);
+            if (!File.Exists(src)) continue;
+            if (i + count > _maxFileCount) File.Delete(src);
+            else File.Move(src, LogPath(_primaryDirectory, i + count), overwrite: true);
+        }
+        for (var i = 0; i < count; i++)
+            File.Move(LogPath(_fallbackDirectory, i), LogPath(_primaryDirectory, i), overwrite: true);
+    }
+
+    private string LogPath(string directory, int index) =>
+        Path.Combine(directory, index == 0 ? $"{_filePrefix}.log" : $"{_filePrefix}.{index}.log");
 
     private void OpenCurrentFile()
     {
@@ -176,7 +247,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
 
     private void Rotate()
     {
-        _writer?.Dispose();
+        try { _writer?.Dispose(); } catch { }
         _writer = null;
 
         try
@@ -205,7 +276,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
             // Rotation failed (file locked, etc.) — continue writing to current file
         }
 
-        OpenCurrentFile();
+        TryOpenCurrentFile();
     }
 
     // ── Inner logger class ────────────────────────────────────────────
