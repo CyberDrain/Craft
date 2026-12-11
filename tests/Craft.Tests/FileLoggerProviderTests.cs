@@ -53,27 +53,34 @@ public class FileLoggerProviderTests
     }
 
     [Fact]
-    public void AnUnwritableLogDirectory_DoesNotThrow_AndLoggingResumesOnceItIsWritable()
+    public void AnUnwritableLogFile_WritesToTheFallback_AndMovesItBackAsTheNewestFiles()
     {
-        // A file where the log directory should be makes every create/open fail, like a read-only volume.
-        var blocker = Path.GetTempFileName();
-        var dir = Path.Combine(blocker, "logs");
-        var provider = new FileLoggerProvider(new FileLoggingSettings { Directory = dir }) { ReopenIntervalMs = 0 };
+        var root = Path.Combine(Path.GetTempPath(), $"craft-log-{Guid.NewGuid():N}");
+        var dir = Path.Combine(root, "logs");
+        var fallback = Path.Combine(root, "fallback");
+        Directory.CreateDirectory(dir);
+        File.WriteAllLines(Path.Combine(dir, "craft.1.log"), ["old"]);
+        Directory.CreateDirectory(Path.Combine(dir, "craft.log")); // a directory where the log file goes: every open fails
+        var provider = new FileLoggerProvider(new FileLoggingSettings { Directory = dir }, Microsoft.Extensions.Logging.LogLevel.Information, fallback) { ReopenIntervalMs = 0 };
         try
         {
-            provider.WriteLine("lost", null);
-            provider.ForceRotate(); // consumer barrier: "lost" has been handled once this returns
-            File.Delete(blocker);
-            provider.WriteLine("kept", null);
+            provider.WriteLine("during", null);
+            provider.ForceRotate(); // consumer barrier, and leaves two fallback files to move back
+            Assert.Equal(fallback, provider.LogDirectory);
+            Directory.Delete(Path.Combine(dir, "craft.log"));
+            provider.WriteLine("after", null);
             provider.Dispose();
 
-            Assert.Equal(["kept"], File.ReadAllLines(Path.Combine(dir, "craft.log")));
+            Assert.Equal(dir, provider.LogDirectory);
+            Assert.Equal(["after"], File.ReadAllLines(Path.Combine(dir, "craft.log")));
+            Assert.Equal(["during"], File.ReadAllLines(Path.Combine(dir, "craft.1.log")));
+            Assert.Equal(["old"], File.ReadAllLines(Path.Combine(dir, "craft.3.log")));
+            Assert.Empty(Directory.GetFiles(fallback));
         }
         finally
         {
             provider.Dispose();
-            if (Directory.Exists(blocker)) Directory.Delete(blocker, recursive: true);
-            File.Delete(blocker);
+            Directory.Delete(root, recursive: true);
         }
     }
 
