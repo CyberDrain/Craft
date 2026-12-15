@@ -109,6 +109,21 @@ RUN dotnet publish Craft.csproj -c ${BUILD_CONFIGURATION} -p:CraftAddType=${CRAF
   System.Management.dll System.Diagnostics.PerformanceCounter.dll System.Security.Cryptography.ProtectedData.dll \
   System.IO.Ports.dll libSystem.IO.Ports.Native.so System.ComponentModel.Composition*.dll; fi
 
+# ── arm64 only: libpsl-native built for musl ──
+# Microsoft.PowerShell.Native ships linux-musl-x64 but no linux-musl-arm64, so an arm64 publish falls back
+# to the glibc linux-arm64 libpsl-native.so. Alpine cannot load it, every runspace open then fails, and
+# startup stops before "HTTP ready". Build it from source here; amd64 keeps the packaged library.
+FROM ${ALPINE_IMAGE} AS psl-native
+ARG TARGETARCH
+# PowerShell/PowerShell-Native v700.0.1
+ARG PSL_NATIVE_COMMIT=0e619cee3591727a7beb1554b8e300fb790395d2
+RUN mkdir /out && if [ "$TARGETARCH" = arm64 ]; then \
+  apk add --no-cache build-base cmake \
+  && wget -qO- "https://github.com/PowerShell/PowerShell-Native/archive/${PSL_NATIVE_COMMIT}.tar.gz" | tar xz -C /tmp \
+  && cd "/tmp/PowerShell-Native-${PSL_NATIVE_COMMIT}/src/libpsl-native" \
+  && cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 . && make psl-native \
+  && cp ../powershell-unix/libpsl-native.so /out/; fi
+
 FROM ${DOTNET_REGISTRY}/dotnet/aspnet:10.0-alpine AS dotnet-src
 
 # Shell-less Alpine root: apk installs only the .NET dependencies into /staging (no busybox, no
@@ -168,6 +183,8 @@ USER 1654
 # _cache/_data creation. With this, the app user owns the whole /app tree. WORKDIR comes AFTER, when
 # /app already exists app-owned.
 COPY --chown=$APP_UID:$APP_UID --from=build /app/publish /app
+# arm64: replaces the glibc libpsl-native.so from the publish; empty on amd64.
+COPY --chown=$APP_UID:$APP_UID --from=psl-native /out/ /app/
 WORKDIR /app
 
 # ─── Runtime Configuration ────────────────────────────────
