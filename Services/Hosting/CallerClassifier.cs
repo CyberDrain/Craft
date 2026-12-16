@@ -40,4 +40,8 @@ public static class CallerClassifier
         var name = context.Request.Headers["x-ms-client-principal-name"].ToString();
         return Guid.TryParse(name, out _);
     }
+
+    /// <summary>The AppId an API client's concurrency permits count against, or null for an interactive caller.</summary>
+    public static string? ApiClientId(HttpContext context) =>
+        IsApiClient(context) ? context.Request.Headers["x-ms-client-principal-name"].ToString() : null;
 }

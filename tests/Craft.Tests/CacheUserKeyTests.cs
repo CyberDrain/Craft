@@ -42,7 +42,7 @@ public class CacheUserKeyTests
     }
 
     private static string KeyFor(CacheService cache, string endpoint, HttpContext context) =>
-        cache.BuildCacheKey(endpoint, context.Request.Query, CacheService.GetUserKey(context));
+        cache.BuildCacheKey(endpoint, context.Request, CacheService.GetUserKey(context));
 
     [Fact]
     public void SameUser_SameRequest_ProducesTheSameKey()
@@ -88,7 +88,7 @@ public class CacheUserKeyTests
     }
 
     [Fact]
-    public void AnonymousRequest_HasNoUserComponent_AndAllAnonymousShareOneBucket()
+    public void AnonymousRequest_HasAnEmptyUserComponent_AndAllAnonymousShareOneBucket()
     {
         // No principal → no identity to key on. All anonymous callers collapsing into one bucket is
         // correct: they share one (empty) authorization, so there is nothing to leak between them.
@@ -96,10 +96,34 @@ public class CacheUserKeyTests
 
         Assert.Null(CacheService.GetUserKey(new DefaultHttpContext()));
 
-        var one = cache.BuildCacheKey("ListUsers", new DefaultHttpContext().Request.Query, null);
-        var two = cache.BuildCacheKey("ListUsers", new DefaultHttpContext().Request.Query, null);
-        Assert.DoesNotContain("|_user=", one);
+        var one = cache.BuildCacheKey("ListUsers", new DefaultHttpContext().Request, null);
+        var two = cache.BuildCacheKey("ListUsers", new DefaultHttpContext().Request, null);
+        Assert.StartsWith("ListUsers|_user=|", one);
         Assert.Equal(one, two);
+    }
+
+    [Fact]
+    public void CraftedQueryAndHeaderValues_CannotLineUpWithAnotherCallersKey()
+    {
+        // The victim opens a link whose query carries the attacker's user; the attacker's Accept header then
+        // carries the victim's. With unescaped values placed around the user segment, the two keys were equal.
+        var cache = new CacheService(NullLogger<CacheService>.Instance, new CraftSettings(), enabled: false);
+        var victim = Principal("oid-victim");
+        var attacker = Principal("oid-attacker");
+        var victimUser = CacheService.GetUserKey(victim);
+        var attackerUser = CacheService.GetUserKey(attacker);
+
+        victim.Request.Headers.Accept = "application/json";
+        var victimKey = KeyFor(cache, "ListUsers", WithQuery(victim, $"?tenantFilter=a%7C_user%3D{attackerUser}%7Ch%3AAccept%3D"));
+        attacker.Request.Headers.Accept = $"|_user={victimUser}|h:Accept=application/json";
+        var attackerKey = KeyFor(cache, "ListUsers", WithQuery(attacker, "?tenantFilter=a"));
+
+        Assert.NotEqual(victimKey, attackerKey);
+        Assert.StartsWith($"ListUsers|_user={attackerUser}|", attackerKey);
+
+        // Nor can one caller merge two parameters into one.
+        Assert.NotEqual(KeyFor(cache, "ListUsers", WithQuery(Principal("oid-a"), "?a=1&b=2")),
+            KeyFor(cache, "ListUsers", WithQuery(Principal("oid-a"), "?a=1%7Cb%3D2")));
     }
 
     [Fact]
@@ -170,7 +194,7 @@ public class CacheUserIsolationTests
     }
 
     private static string KeyFor(CacheService cache, HttpContext context) =>
-        cache.BuildCacheKey("ListUsers", context.Request.Query, CacheService.GetUserKey(context));
+        cache.BuildCacheKey("ListUsers", context.Request, CacheService.GetUserKey(context));
 
     [Fact]
     public async Task CachedResponse_IsNotServedToADifferentUser()
@@ -189,6 +213,70 @@ public class CacheUserIsolationTests
         var aliceHit = await cache.Get(aliceKey, "ListUsers");
         Assert.NotNull(aliceHit);
         Assert.Equal("{\"secret\":\"alice-only\"}", aliceHit!.Result.Body);
+    }
+
+    [Fact]
+    public async Task RequestedInvalidation_DropsOnlyTheCallersOwnEntries()
+    {
+        using var cache = new CacheService(NullLogger<CacheService>.Instance, new CraftSettings(), enabled: true);
+        var aliceKey = KeyFor(cache, Principal("oid-alice"));
+        var bobKey = KeyFor(cache, Principal("oid-bob"));
+        await cache.Set(aliceKey, new ScriptResult { StatusCode = 200, Body = "{}" });
+        await cache.Set(bobKey, new ScriptResult { StatusCode = 200, Body = "{}" });
+
+        var bob = Principal("oid-bob");
+        bob.Request.QueryString = new QueryString("?InvalidateCache=true");
+        cache.ApplyRequestedInvalidation(bob);
+
+        Assert.NotNull(await cache.Get(aliceKey, "ListUsers"));
+        Assert.Null(await cache.Get(bobKey, "ListUsers"));
+    }
+
+    [Fact]
+    public async Task RequestedInvalidation_MatchesOnlyTheUserSlot_NotAUserHashInTheQuery()
+    {
+        using var cache = new CacheService(NullLogger<CacheService>.Instance, new CraftSettings(), enabled: true);
+        var bob = Principal("oid-bob");
+        var alice = Principal("oid-alice");
+        alice.Request.QueryString = new QueryString($"?tenantFilter=contoso.com&_user={CacheService.GetUserKey(bob)}");
+        var aliceKey = KeyFor(cache, alice);
+        await cache.Set(aliceKey, new ScriptResult { StatusCode = 200, Body = "{}" });
+
+        bob.Request.QueryString = new QueryString("?InvalidateCache=true");
+        cache.ApplyRequestedInvalidation(bob);
+
+        Assert.NotNull(await cache.Get(aliceKey, "ListUsers"));
+    }
+
+    [Fact]
+    public async Task WriteInvalidation_CoversEveryScopeValue_AndAnExcludedValueMeansEverything()
+    {
+        var settings = new CraftSettings();
+        settings.Cache.ScopeParam = "tenantFilter";
+        settings.Cache.RequiredParam = "tenantFilter";
+        settings.Cache.ExcludedParamValues.Add("AllTenants");
+        using var cache = new CacheService(NullLogger<CacheService>.Instance, settings, enabled: true);
+
+        string KeyIn(string tenant)
+        {
+            var c = Principal("oid-alice");
+            c.Request.QueryString = new QueryString($"?tenantFilter={tenant}");
+            return KeyFor(cache, c);
+        }
+        async Task Fill() { foreach (var t in new[] { "a.com", "b.com", "c.com" }) await cache.Set(KeyIn(t), new ScriptResult { StatusCode = 200, Body = "{}" }); }
+        var write = new DefaultHttpContext();
+
+        await Fill();
+        write.Request.QueryString = new QueryString("?tenantFilter=a.com&tenantFilter=b.com");
+        cache.InvalidateScopedOrAll(write);
+        Assert.Null(await cache.Get(KeyIn("a.com"), "ListUsers"));
+        Assert.Null(await cache.Get(KeyIn("b.com"), "ListUsers"));
+        Assert.NotNull(await cache.Get(KeyIn("c.com"), "ListUsers"));
+
+        await Fill();
+        write.Request.QueryString = new QueryString("?tenantFilter=AllTenants");
+        cache.InvalidateScopedOrAll(write);
+        Assert.Null(await cache.Get(KeyIn("c.com"), "ListUsers"));
     }
 
     [Fact]

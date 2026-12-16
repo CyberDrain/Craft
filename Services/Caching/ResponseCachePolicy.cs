@@ -95,6 +95,19 @@ public sealed class ResponseCachePolicy
         return false;
     }
 
+    /// <summary>Whether <paramref name="value"/> of the required param is one that is never cached (e.g. AllTenants).</summary>
+    public bool IsExcludedValue(string value) => _excludedValues.Contains(value);
+
+    /// <summary>Whether the request carries the configured no-cache header with a truthy value.</summary>
+    public bool AsksNoCache(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_noCacheHeader.Length == 0 || !request.Headers.TryGetValue(_noCacheHeader, out var headerValue))
+            return false;
+        var raw = headerValue.ToString();
+        return raw.Length > 0 && !FalsyHeaderValues.Contains(raw);
+    }
+
     /// <summary>
     /// Whether this request may participate in the cache.
     /// <paramref name="bypassReason"/> is null when it may, and otherwise a short token suitable for
@@ -111,15 +124,10 @@ public sealed class ResponseCachePolicy
             return false;
         }
 
-        if (_noCacheHeader.Length > 0
-            && request.Headers.TryGetValue(_noCacheHeader, out var headerValue))
+        if (AsksNoCache(request))
         {
-            var raw = headerValue.ToString();
-            if (raw.Length > 0 && !FalsyHeaderValues.Contains(raw))
-            {
-                bypassReason = "no-cache-header";
-                return false;
-            }
+            bypassReason = "no-cache-header";
+            return false;
         }
 
         if (_requiredParam.Length == 0)

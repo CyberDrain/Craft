@@ -179,7 +179,7 @@ public static class NativeDispatchEndpoint
         HttpContext context, CraftRequest request, ICraftEndpoint endpoint, NativeEndpointDescriptor descriptor,
         ICraftEndpointHandler? handler, CacheService cache, ILogger logger, CancellationToken ct)
     {
-        var key = cache.BuildCacheKey(descriptor.Route, context.Request.Query, CacheService.GetUserKey(context));
+        var key = cache.BuildCacheKey(descriptor.Route, context.Request, CacheService.GetUserKey(context));
         if (await cache.Get(key, descriptor.Route) is { } hit)
         {
             cache.Touch(key);
@@ -297,12 +297,7 @@ public static class NativeDispatchEndpoint
                 }
             }
 
-            // As on the PowerShell path: any write can change what any read returns
-            if (cache is not null)
-            {
-                cache.ApplyRequestedInvalidation(context);
-                if (!HttpMethods.IsGet(context.Request.Method)) cache.InvalidateScopedOrAll(context);
-            }
+            cache?.ApplyRequestedInvalidation(context);
 
             string? bypass = null;
             var useCache = cache is not null && IsCacheable(descriptor, context.Request.Method)
@@ -315,6 +310,9 @@ public static class NativeDispatchEndpoint
                     ? () => FromCacheAsync(context, request, endpoint, descriptor, handler, cache!, logger, ct)
                     : () => endpoint.HandleAsync(request, ct),
                 handler, ct);
+            // As on the PowerShell path: a successful write can change what any read returns
+            if (cache is not null && !HttpMethods.IsGet(context.Request.Method) && result.StatusCode is >= 200 and < 300)
+                cache.InvalidateScopedOrAll(context);
             await result.WriteAsync(context, ct);
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
@@ -337,6 +335,9 @@ public static class NativeDispatchEndpoint
         }
         finally
         {
+            // Even when the write threw: it may have partially applied.
+            if (!HttpMethods.IsGet(context.Request.Method))
+                context.RequestServices.GetService<RequestCoalescer>()?.CloseFlightsFor(CacheService.GetUserKey(context));
             gate?.Release();
             activeRequests.Decrement();
         }
