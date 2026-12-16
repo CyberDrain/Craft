@@ -542,7 +542,7 @@
       // Default TTL (seconds) for cached responses
       "DefaultTtlSeconds": 600
 
-      // Query parameter that triggers cache invalidation when "true"
+      // Query parameter that drops the caller's own cached entries when "true" (successful writes clear everyone's)
       // "InvalidateParam": "InvalidateCache",
 
       // Query parameter for scoped invalidation (e.g. per-tenant)
@@ -566,8 +566,24 @@
       // check. Any non-empty value bypasses except an explicit "false"/"0"/"no".
       // "NoCacheHeader": "x-craft-no-cache",
 
+      // Request headers whose values are part of the cache (and coalescing) key, added to the built-in
+      // Accept, Accept-Language, Host, Origin and X-Forwarded-Host. List any header that changes a
+      // response, e.g. one an access check reads. Defaults cannot be removed.
+      // "KeyHeaders": [],
+
       // Per-endpoint TTL overrides (seconds): { "ListUsers": 120 }
       // "EndpointTtl": {}
+    },
+
+    "Coalescing": {
+      // A GET List* read that repeats one still running for the same caller (same endpoint, query and
+      // Cache:KeyHeaders) waits for that run's result instead of running again. The run stops only when
+      // every waiter has disconnected. Requests asking for fresh data (NoCacheHeader, InvalidateParam) never join.
+      // Env override (wins): CRAFT_REQUEST_COALESCING=true/false.
+      // "Enabled": false,
+
+      // Endpoints never coalesced. Case-insensitive; "*" matches any run of characters.
+      // "ExcludedEndpoints": []
     },
 
     "Scripts": {

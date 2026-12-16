@@ -43,6 +43,10 @@ public class CacheService : IDisposable
     // Control params excluded from cache key generation
     private readonly HashSet<string> _excludedParams;
 
+    // Headers that commonly change a response; App:Cache:KeyHeaders adds to these.
+    private static readonly string[] DefaultKeyHeaders = ["Accept", "Accept-Language", "Host", "Origin", "X-Forwarded-Host"];
+    private readonly string[] _keyHeaders;
+
     // Per-request admission policy (required param / excluded values / bypass header)
     private readonly ResponseCachePolicy _policy;
 
@@ -77,6 +81,10 @@ public class CacheService : IDisposable
         {
             settings.Cache.InvalidateParam
         };
+
+        _keyHeaders = DefaultKeyHeaders.Concat(settings.Cache.KeyHeaders)
+            .Where(h => !string.IsNullOrWhiteSpace(h)).Select(h => h.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
         // Load per-endpoint TTL overrides from config
         foreach (var (endpoint, seconds) in settings.Cache.EndpointTtl)
@@ -124,23 +132,24 @@ public class CacheService : IDisposable
     }
 
     /// <summary>
-    /// Build a cache key from endpoint, query params (excluding control params), and the caller.
+    /// Build a cache key from endpoint, the caller, query params (excluding control params) and the key headers.
+    /// The caller comes first and every client-supplied part is escaped, so no query or header value can
+    /// produce a '|' or '=' that lines one caller's key up with another's. An absent header keys as an empty value.
     /// </summary>
-    public string BuildCacheKey(string endpoint, IQueryCollection query, string? userKey)
+    public string BuildCacheKey(string endpoint, HttpRequest request, string? userKey)
     {
-        var sb = new StringBuilder(endpoint);
+        ArgumentNullException.ThrowIfNull(request);
+        var sb = new StringBuilder(endpoint).Append("|_user=").Append(userKey);
 
-        foreach (var kv in query.OrderBy(q => q.Key, StringComparer.OrdinalIgnoreCase))
+        foreach (var kv in request.Query.OrderBy(q => q.Key, StringComparer.OrdinalIgnoreCase))
         {
             if (_excludedParams.Contains(kv.Key))
                 continue;
-            sb.Append('|').Append(kv.Key).Append('=').Append(kv.Value);
+            sb.Append('|').Append(Uri.EscapeDataString(kv.Key)).Append('=').Append(Uri.EscapeDataString(kv.Value.ToString()));
         }
 
-        if (!string.IsNullOrEmpty(userKey))
-        {
-            sb.Append("|_user=").Append(userKey);
-        }
+        foreach (var name in _keyHeaders)
+            sb.Append("|h:").Append(name).Append('=').Append(Uri.EscapeDataString(request.Headers[name].ToString()));
 
         return sb.ToString();
     }
@@ -190,14 +199,25 @@ public class CacheService : IDisposable
             ? el.GetString()
             : null;
 
-    /// <summary>Honours an explicit <c>?{InvalidateParam}=true</c> on the request.</summary>
+    /// <summary>True when the request carries an explicit <c>?{InvalidateParam}=true</c>.</summary>
+    public bool AsksInvalidation(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return string.Equals(request.Query[InvalidateParam].ToString(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Honours an explicit <c>?{InvalidateParam}=true</c> on the request: only the caller's own entries (within its
+    /// scope, when present) are dropped. Every key carries its caller, and a successful write clears everyone's.
+    /// </summary>
     public void ApplyRequestedInvalidation(HttpContext context)
     {
-        if (!context.Request.Query.ContainsKey(InvalidateParam)) return;
-        if (!string.Equals(context.Request.Query[InvalidateParam], "true", StringComparison.OrdinalIgnoreCase))
-            return;
+        ArgumentNullException.ThrowIfNull(context);
+        if (!AsksInvalidation(context.Request)) return;
 
-        InvalidateScopedOrAll(context);
+        // No generation bump: that would discard every other caller's in-flight writes.
+        var scopes = ScopeValues(context);
+        RemoveMatching($"|_user={GetUserKey(context)}|", scopes is [var one] ? ScopeNeedle(one) : null, bumpGeneration: false);
     }
 
     /// <summary>
@@ -206,12 +226,20 @@ public class CacheService : IDisposable
     /// </summary>
     public void InvalidateScopedOrAll(HttpContext context)
     {
-        var scopeValue = !string.IsNullOrEmpty(ScopeParam)
-            ? context.Request.Query[ScopeParam].ToString()
-            : "";
+        if (ScopeValues(context) is not { Length: > 0 } scopes)
+        {
+            InvalidateAll();
+            return;
+        }
+        foreach (var scope in scopes) InvalidateByScope(scope);
+    }
 
-        if (!string.IsNullOrEmpty(scopeValue)) InvalidateByScope(scopeValue);
-        else InvalidateAll();
+    // The request's scope values, or null when it has none or one that spans every scope (an excluded value such as AllTenants).
+    private string[]? ScopeValues(HttpContext context)
+    {
+        if (string.IsNullOrEmpty(ScopeParam)) return null;
+        var values = context.Request.Query[ScopeParam].Where(v => !string.IsNullOrEmpty(v)).Select(v => v!).ToArray();
+        return values.Length == 0 || values.Any(_policy.IsExcludedValue) ? null : values;
     }
 
     /// <summary>
@@ -409,7 +437,7 @@ public class CacheService : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to write cache for key: {Key}", cacheKey);
+            _logger.LogWarning(ex, "Failed to write cache for {Endpoint}", EndpointOf(cacheKey));
         }
     }
 
@@ -458,21 +486,7 @@ public class CacheService : IDisposable
     {
         if (string.IsNullOrEmpty(_settings.Cache.ScopeParam)) return 0;
 
-        Interlocked.Increment(ref _generation);
-        var needle = $"{_settings.Cache.ScopeParam}={scopeValue}";
-        var count = 0;
-        foreach (var key in _index.Keys)
-        {
-            if (key.Contains(needle, StringComparison.OrdinalIgnoreCase))
-            {
-                if (_index.TryRemove(key, out var entry))
-                {
-                    ForgetBody(entry);
-                    TryDeleteFile(entry.FilePath);
-                    count++;
-                }
-            }
-        }
+        var count = RemoveMatching(null, ScopeNeedle(scopeValue), bumpGeneration: true);
         if (count > 0)
             _logger.LogInformation("Cache invalidated {Count} entries for scope {Param}={Value}", count, _settings.Cache.ScopeParam, scopeValue);
         return count;
@@ -527,8 +541,8 @@ public class CacheService : IDisposable
     {
         if (Interlocked.Read(ref _generation) != capturedGeneration)
         {
-            _logger.LogInformation("[BG] Discarding stale refresh for {Key} (generation changed: {Old} -> {Current})",
-                cacheKey, capturedGeneration, Interlocked.Read(ref _generation));
+            _logger.LogDebug("[Cache] Discarding stale write for {Endpoint} (generation changed: {Old} -> {Current})",
+                EndpointOf(cacheKey), capturedGeneration, Interlocked.Read(ref _generation));
             return false;
         }
         // Fire and forget the async set — the caller doesn't need to await this
@@ -571,6 +585,35 @@ public class CacheService : IDisposable
 
     // --- Internal ---
 
+    // Keys always end in header segments, so a query segment is always followed by '|'.
+    private string ScopeNeedle(string scopeValue) =>
+        $"|{Uri.EscapeDataString(_settings.Cache.ScopeParam)}={Uri.EscapeDataString(scopeValue)}|";
+
+    // userSegment matches only the user slot right after the endpoint; scopeNeedle matches a query segment.
+    private int RemoveMatching(string? userSegment, string? scopeNeedle, bool bumpGeneration)
+    {
+        if (bumpGeneration) Interlocked.Increment(ref _generation);
+        var count = 0;
+        foreach (var key in _index.Keys)
+        {
+            if (userSegment is not null && !key.AsSpan(Math.Max(0, key.IndexOf('|'))).StartsWith(userSegment, StringComparison.OrdinalIgnoreCase)) continue;
+            if (scopeNeedle is not null && !key.Contains(scopeNeedle, StringComparison.OrdinalIgnoreCase)) continue;
+            if (_index.TryRemove(key, out var entry))
+            {
+                ForgetBody(entry);
+                TryDeleteFile(entry.FilePath);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static string EndpointOf(string cacheKey)
+    {
+        var pipe = cacheKey.IndexOf('|');
+        return pipe > 0 ? cacheKey[..pipe] : cacheKey;
+    }
+
     private void EvictExpired()
     {
         var now = DateTime.UtcNow;
@@ -578,12 +621,7 @@ public class CacheService : IDisposable
 
         foreach (var kvp in _index)
         {
-            // Extract endpoint from key (everything before the first |)
-            var endpoint = kvp.Key;
-            var pipeIndex = endpoint.IndexOf('|');
-            if (pipeIndex > 0) endpoint = endpoint[..pipeIndex];
-
-            var ttl = GetTtl(endpoint);
+            var ttl = GetTtl(EndpointOf(kvp.Key));
             // Hard-expire at 2x TTL (stale entries can still be served up to 1x TTL)
             if (now - kvp.Value.CachedAt > ttl * 2)
             {

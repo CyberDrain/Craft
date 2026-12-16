@@ -516,11 +516,11 @@ In-memory index + disk-backed (`_cache/`) response cache for HTTP `List*` GET en
   // Default TTL (seconds) for cached responses
   "DefaultTtlSeconds": 600,
 
-  // Query parameter that triggers cache invalidation when "true"
+  // Query parameter that drops the caller's own cached entries (within ScopeParam, when sent) when "true"
   "InvalidateParam": "InvalidateCIPPCache",
 
   // Query parameter for scoped invalidation (e.g. per-tenant).
-  // When a write clears cache, only entries with matching scope value are evicted.
+  // A successful (2xx) write clears every caller's entries; with this set, only those with its scope value.
   "ScopeParam": "tenantFilter",
 
   // Endpoints never cached, whatever the query string says.
@@ -536,6 +536,10 @@ In-memory index + disk-backed (`_cache/`) response cache for HTTP `List*` GET en
 
   // Request header that bypasses the cache for a single call. Empty disables the check.
   "NoCacheHeader": "x-craft-no-cache",
+
+  // Request headers whose values are part of the cache key, added to the built-in
+  // Accept, Accept-Language, Host, Origin and X-Forwarded-Host. Defaults cannot be removed.
+  "KeyHeaders": ["x-forwarded-for"],
 
   // Per-endpoint TTL overrides (seconds). Key = endpoint name.
   "EndpointTtl": {
@@ -577,6 +581,40 @@ without anyone having to enumerate it. `ExcludedEndpoints` handles the exception
 cheap, near-realtime, or answered per user rather than per tenant. Patterns accept `*` anywhere
 (`ListLog*`, `*Logs`, `List*Audit*`), matched case-insensitively against the endpoint name as it
 appears in the route.
+
+**`KeyHeaders`.** The key always includes the caller (a hash of the principal's user id), every query
+parameter except `InvalidateParam`, and the values of `Accept`, `Accept-Language`, `Host`, `Origin` and
+`X-Forwarded-Host`. Add any other request header that changes a response, such as a client IP an access
+check reads (`X-Forwarded-For`, already reduced to the trusted client address). An absent header keys as an
+empty value. Never add credentials (`Authorization`, `Cookie`) or headers that differ on every call. Every query
+name, query value and header value is percent-encoded in the key, so no value can line one caller's key up with
+another's.
+
+### Coalescing
+
+Runs identical in-flight reads once. A `GET` to a `List*` endpoint that repeats one still running for the
+same caller (same cache key, see `KeyHeaders` above) waits for that run instead of taking a worker of its
+own, and every waiter gets the same response, whatever its status. The run is stopped only when every
+waiter has disconnected; if the first caller leaves, the others still get the result. A caller's own write
+stops new joins on that caller's running reads. A request asking for fresh data (`NoCacheHeader`, or
+`InvalidateParam=true`) never joins and queues like any other request. Anonymous requests are never coalesced.
+
+```jsonc
+"Coalescing": {
+  // Off by default. Env override (wins): CRAFT_REQUEST_COALESCING=true/false.
+  "Enabled": true,
+
+  // Endpoints never coalesced. Case-insensitive; "*" matches any run of characters.
+  "ExcludedEndpoints": []
+}
+```
+
+For `RateLimit:ApiConcurrencyLimit` the run holds the client's permit, taken when it starts, so a waiting duplicate
+holds none. A run refused a permit answers 429 with `Retry-After` to all its waiters. A background refresh of a cached
+entry takes a permit too, and is skipped while the client is at its limit. A duplicate answers with
+`X-Coalesced: <flight id>`. Log lines: `[HTTP] /API/<endpoint> joined flight <id> waiters=<n>`
+on each join, and once per flight that had any joins, `[HTTP] <id> coalesced <function> joined=<n> left=<n>
+<status> <ms>ms` or `[HTTP] <id> coalesced <function> cancelled - no waiters left after <ms>ms`.
 
 **Why require a parameter at all.** `List*` endpoints that take no scope parameter — a tenant list, a
 log tail, the scheduler view — are usually fast, query-shaped and answered per user. Caching them buys

@@ -1111,3 +1111,23 @@ function Push-PerfLeak {
 }
 
 Set-Alias -Name Get-PerfPingAlias -Value Invoke-PerfPing
+
+# Request coalescing (run-e2e-coalescing.ps1). A slow List* read that counts runs started and finished, so the
+# harness can tell one shared run from several, and a stopped run (started, never finished) from a finished one.
+# Query: ms=N (default 4000); any other parameter only shapes the key.
+function Invoke-ListPerfSlow {
+    param($Request, $TriggerMetadata)
+    $ms = 4000; if ($Request.Query.ms) { $ms = [int]$Request.Query.ms }
+    $cache = [Craft.Services.PowerShellRunnerService]::GetSharedCache('E2E:Coalesce')
+    # Two separate runs can start in the same instant (the isolation check), so count under a lock.
+    [System.Threading.Monitor]::Enter($cache); try { $cache['started'] = [int]$cache['started'] + 1 } finally { [System.Threading.Monitor]::Exit($cache) }
+    Start-Sleep -Milliseconds $ms
+    [System.Threading.Monitor]::Enter($cache); try { $cache['finished'] = [int]$cache['finished'] + 1 } finally { [System.Threading.Monitor]::Exit($cache) }
+    return @{ StatusCode = 200; Body = @{ ok = $true; run = [guid]::NewGuid().ToString('N') } }
+}
+
+function Invoke-PerfCoalesceCount {
+    param($Request, $TriggerMetadata)
+    $cache = [Craft.Services.PowerShellRunnerService]::GetSharedCache('E2E:Coalesce')
+    return @{ StatusCode = 200; Body = @{ started = [int]$cache['started']; finished = [int]$cache['finished'] } }
+}

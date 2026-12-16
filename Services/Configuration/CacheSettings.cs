@@ -79,6 +79,13 @@ public class CacheSettings
     public string NoCacheHeader { get; set; } = "x-craft-no-cache";
 
     /// <summary>
+    /// Request headers whose values are part of the cache key, added to the built-in set (Accept,
+    /// Accept-Language, Host, Origin, X-Forwarded-Host). Use it for any header that changes a response, such
+    /// as one an access check reads. Case-insensitive; a default cannot be removed.
+    /// </summary>
+    public List<string> KeyHeaders { get; set; } = new();
+
+    /// <summary>
     /// Per-endpoint TTL overrides. Key = endpoint name, Value = TTL in seconds.
     /// Example: { "ListTenants": 300, "ListUsers": 120 }
     /// </summary>

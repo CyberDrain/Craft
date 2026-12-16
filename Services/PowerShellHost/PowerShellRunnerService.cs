@@ -272,6 +272,15 @@ public class PowerShellRunnerService : IDisposable
         return await ExecuteHttpScriptInternal(route, requestSnapshot, isHttp: true, lowPriority: true);
     }
 
+    /// <summary>
+    /// Execute an HTTP endpoint script from a request snapshot on behalf of callers that may come and go
+    /// (a coalesced read). <paramref name="cancel"/> stops the pipeline as a client abort would.
+    /// </summary>
+    public async Task<ScriptResult> ExecuteHttpScript(string route, Hashtable requestSnapshot, bool lowPriority, CancellationToken cancel)
+    {
+        return await ExecuteHttpScriptInternal(route, requestSnapshot, isHttp: true, lowPriority: lowPriority, clientAborted: cancel);
+    }
+
     private async Task<ScriptResult> ExecuteHttpScriptInternal(string route, Hashtable request, bool isHttp,
         DispatchTiming? timing = null, bool lowPriority = false, CancellationToken clientAborted = default)
     {

@@ -271,6 +271,7 @@ public static class CraftHostBuilderExtensions
             sp.GetRequiredService<ILogger<CacheService>>(),
             sp.GetRequiredService<CraftSettings>(),
             roles.ResponseCacheEnabled));
+        services.AddSingleton<RequestCoalescer>();
 
         services.AddSingleton<BackgroundTaskLimiter>();
         services.AddSingleton<JobManager>();
@@ -346,6 +347,9 @@ public static class CraftHostBuilderExtensions
         return Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
     }
 
+    /// <summary>DI key of the per-AppId API concurrency limiter, registered when the cap is on.</summary>
+    public const string ApiConcurrencyLimiterKey = "Craft.ApiConcurrency";
+
     /// <summary>
     /// The request limiter, a chain of up to two partitioned limiters sharing one 429 + Retry-After
     /// rejection path:
@@ -368,6 +372,23 @@ public static class CraftHostBuilderExtensions
         if (!rl.RequiresLimiterMiddleware) return services;
 
         var window = TimeSpan.FromSeconds(Math.Max(1, rl.WindowSeconds));
+
+        // Per-client CONCURRENCY on app-only API callers only, keyed on the AppId so each client's budget is its
+        // own. A null AppId (an interactive caller) is never limited.
+        var apiConcurrency = rl.ResolvedApiConcurrencyLimit;
+        PartitionedRateLimiter<string?>? perApp = null;
+        if (apiConcurrency > 0)
+        {
+            perApp = PartitionedRateLimiter.Create<string?, string>(appId => appId is null
+                ? RateLimitPartition.GetNoLimiter("")
+                : RateLimitPartition.GetConcurrencyLimiter("app:" + appId, _ => new ConcurrencyLimiterOptions
+                {
+                    PermitLimit = apiConcurrency,
+                    QueueLimit = 0,   // fail fast: the excess is rejected, not parked
+                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                }));
+            services.AddKeyedSingleton(ApiConcurrencyLimiterKey, perApp);
+        }
 
         services.AddRateLimiter(options =>
         {
@@ -423,27 +444,16 @@ public static class CraftHostBuilderExtensions
                         })));
             }
 
-            var apiConcurrency = rl.ResolvedApiConcurrencyLimit;
-            if (apiConcurrency > 0)
+            if (perApp is not null)
             {
-                // Per-client CONCURRENCY on app-only API callers only. The lease is held for the whole
-                // downstream pipeline, so a permit covers both the wait for a runspace and execution —
-                // that is what makes this cap "in flight + queued for a worker" rather than just one.
-                limiters.Add(PartitionedRateLimiter.Create<HttpContext, string>(context =>
-                {
-                    if (!CallerClassifier.IsApiClient(context))
-                        return RateLimitPartition.GetNoLimiter("ui");
-
-                    // Keyed on the AppId so each client's budget is its own, not shared across clients.
-                    return RateLimitPartition.GetConcurrencyLimiter(
-                        context.Request.Headers["x-ms-client-principal-name"].ToString(),
-                        _ => new ConcurrencyLimiterOptions
-                        {
-                            PermitLimit = apiConcurrency,
-                            QueueLimit = 0,   // fail fast: the excess is rejected, not parked
-                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                        });
-                }));
+                // The lease is held for the whole downstream pipeline, so a permit covers both the wait for a
+                // runspace and execution. A read that may be coalesced takes its permit when its run starts
+                // instead (PowerShellDispatchEndpoint), so duplicates waiting on that run hold none.
+                limiters.Add(perApp.WithTranslatedKey<HttpContext>(context =>
+                    CallerClassifier.ApiClientId(context) is { } appId
+                    && context.RequestServices.GetService<RequestCoalescer>()?.Coalesces(context) != true
+                        ? appId
+                        : null, leaveOpen: true));
             }
 
             options.GlobalLimiter = limiters.Count == 1

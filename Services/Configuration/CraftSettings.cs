@@ -58,6 +58,9 @@ public class CraftSettings
     /// <summary>Response cache configuration.</summary>
     public CacheSettings Cache { get; set; } = new();
 
+    /// <summary>Coalescing of identical in-flight reads.</summary>
+    public CoalescingSettings Coalescing { get; set; } = new();
+
     /// <summary>File-backed log output with size-based rotation.</summary>
     public FileLoggingSettings FileLogging { get; set; } = new();
 
