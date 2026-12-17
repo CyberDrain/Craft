@@ -101,7 +101,7 @@ public class PowerShellRunnerService : IDisposable
         EventHandler<DataAddedEventArgs>? onVerbose = null;
         try
         {
-            worker = _pool.CheckoutHttp(_httpQueueTimeout);
+            worker = await _pool.CheckoutHttpAsync(_httpQueueTimeout);
             if (worker == null)
             {
                 return new ScriptResult
@@ -307,7 +307,7 @@ public class PowerShellRunnerService : IDisposable
             var checkoutStart = timing != null ? Stopwatch.GetTimestamp() : 0;
             if (isHttp)
             {
-                worker = _pool.CheckoutHttp(_httpQueueTimeout, lowPriority);
+                worker = await _pool.CheckoutHttpAsync(_httpQueueTimeout, lowPriority);
                 if (timing != null) timing.CheckoutTicks = Stopwatch.GetTimestamp() - checkoutStart;
                 if (worker == null)
                 {

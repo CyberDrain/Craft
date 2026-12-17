@@ -10,20 +10,30 @@ public class TieredHandoffTests
 {
     private static readonly TimeSpan Long = TimeSpan.FromSeconds(10);
 
-    private static Task<string?> Waiter(TieredHandoff<string> queue, bool lowPriority, TimeSpan timeout)
-    {
-        var task = Task.Factory.StartNew(() => queue.TryTake(lowPriority, timeout), TaskCreationOptions.LongRunning);
-        Thread.Sleep(100); // let it enqueue before the next waiter
-        return task;
-    }
+    private static Task<string?> Waiter(TieredHandoff<string> queue, bool lowPriority, TimeSpan timeout) =>
+        queue.TryTakeAsync(lowPriority, timeout);
 
     [Fact]
-    public void FreeItem_IsReturnedImmediately()
+    public async Task FreeItem_IsReturnedImmediately()
     {
         var queue = new TieredHandoff<string>();
         queue.Add("w1");
-        Assert.Equal("w1", queue.TryTake(lowPriority: true, TimeSpan.Zero));
-        Assert.Null(queue.TryTake(lowPriority: false, TimeSpan.Zero));
+        Assert.Equal("w1", await queue.TryTakeAsync(lowPriority: true, TimeSpan.Zero));
+        Assert.Null(await queue.TryTakeAsync(lowPriority: false, TimeSpan.Zero));
+        queue.Add("w2");
+        Assert.Equal("w2", queue.TryTake());
+        Assert.Null(queue.TryTake());
+    }
+
+    [Fact]
+    public async Task Waiting_ReturnsAtOnce_WithoutHoldingTheCallersThread()
+    {
+        var queue = new TieredHandoff<string>();
+        var waiters = Enumerable.Range(0, 500).Select(_ => Waiter(queue, lowPriority: false, Long)).ToList();
+
+        Assert.All(waiters, w => Assert.False(w.IsCompleted));
+        for (var i = 0; i < 500; i++) queue.Add($"w{i}");
+        Assert.Equal(Enumerable.Range(0, 500).Select(i => $"w{i}"), await Task.WhenAll(waiters));
     }
 
     [Fact]
@@ -74,11 +84,11 @@ public class TieredHandoffTests
         var queue = new TieredHandoff<string>();
         for (var i = 0; i < 4; i++) queue.Add($"w{i}");
 
-        var callers = Enumerable.Range(0, 32).Select(i => Task.Run(() =>
+        var callers = Enumerable.Range(0, 32).Select(i => Task.Run(async () =>
         {
             for (var n = 0; n < 200; n++)
             {
-                var item = queue.TryTake(lowPriority: i % 2 == 0, TimeSpan.FromMilliseconds(5));
+                var item = await queue.TryTakeAsync(lowPriority: i % 2 == 0, TimeSpan.FromMilliseconds(5));
                 if (item != null) queue.Add(item);
             }
         }));

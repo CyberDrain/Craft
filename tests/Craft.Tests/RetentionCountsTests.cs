@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Reflection.Emit;
 using Craft.Configuration;
 using Craft.Hosting;
 using Craft.Orchestration;
@@ -25,6 +27,8 @@ public class RetentionCountsTests
         var release = new TaskCompletionSource();
         for (var i = 0; i < 3; i++) h.Jobs.Enqueue($"held{i}", 9, _ => release.Task);
 
+        // Other tests may or may not have emitted one by now; this test must not depend on running after them.
+        AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("RetentionCountsProbe"), AssemblyBuilderAccess.Run);
         var counts = WorkerMetricsBridge.GetRetentionCounts();
         release.SetResult();
 

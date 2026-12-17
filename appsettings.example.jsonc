@@ -69,8 +69,14 @@
     // "Limits": {
     //   // Max request body size in MB. Default 100. Set to 0 for unlimited (not recommended).
     //   "MaxRequestBodyMB": 100,
-    //   // Max concurrent TCP connections. Default 200. Set to 0 or a negative value for unlimited.
-    //   "MaxConcurrentConnections": 200
+    //   // Max concurrent TCP connections. Default 400. Set to 0 or a negative value for unlimited.
+    //   "MaxConcurrentConnections": 400,
+    //   // Connections kept for the health probes (health path + /api/setup/health). Every other request
+    //   // fits in MaxConcurrentConnections minus this, so slow calls can't get the probe refused. Default 50.
+    //   "ReservedConnections": 50,
+    //   // Requests app-only API clients may have open at once, all clients combined. Over it they get an
+    //   // immediate 429 with Retry-After, so they can't take the UI's connections. Default 200; 0 = no API cap.
+    //   "ApiConnections": 200
     // },
 
     // ── Trusted proxies ──

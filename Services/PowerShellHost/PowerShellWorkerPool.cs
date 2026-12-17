@@ -352,7 +352,7 @@ public class PowerShellWorkerPool : IDisposable
     /// Check out an HTTP worker. <paramref name="lowPriority"/> callers (API clients, background cache
     /// refreshes) only get a worker when no interactive request is waiting for one.
     /// </summary>
-    public PowerShellWorker? CheckoutHttp(TimeSpan timeout, bool lowPriority = false)
+    public async Task<PowerShellWorker?> CheckoutHttpAsync(TimeSpan timeout, bool lowPriority = false)
     {
         // Wait for HTTP pool initialization before attempting checkout
         if (!_httpReady.IsSet)
@@ -362,7 +362,7 @@ public class PowerShellWorkerPool : IDisposable
         if (lowPriority && _apiClientSlots != null)
         {
             var waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (!_apiClientSlots.Wait(timeout)) return null;
+            if (!await _apiClientSlots.WaitAsync(timeout).ConfigureAwait(false)) return null;
             holdsSlot = true;
             timeout -= System.Diagnostics.Stopwatch.GetElapsedTime(waitStart);
         }
@@ -371,7 +371,7 @@ public class PowerShellWorkerPool : IDisposable
             GrowHttpBurst();
         }
 
-        if (_httpPool.TryTake(lowPriority, timeout) is { } w)
+        if (await _httpPool.TryTakeAsync(lowPriority, timeout).ConfigureAwait(false) is { } w)
         {
             w.HoldsApiClientSlot = holdsSlot;
             w.CheckoutTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -442,7 +442,7 @@ public class PowerShellWorkerPool : IDisposable
         {
             if (Volatile.Read(ref _httpWorkers) <= _httpPoolSize
                 || Environment.TickCount64 - Volatile.Read(ref _lastUserWait) < _httpBurstIdleMs
-                || _httpPool.TryTake(lowPriority: false, TimeSpan.Zero) is not { } worker)
+                || _httpPool.TryTake() is not { } worker)
                 return;
 
             var workers = Interlocked.Decrement(ref _httpWorkers);
@@ -832,7 +832,7 @@ public class PowerShellWorkerPool : IDisposable
         // derived type that adds a finalizer from having to re-implement IDisposable to do it.
         GC.SuppressFinalize(this);
         _httpBurstTrim?.Dispose();
-        while (_httpPool.TryTake(lowPriority: false, TimeSpan.Zero) is { } h) h.Dispose();
+        while (_httpPool.TryTake() is { } h) h.Dispose();
         try { while (_bgPool.TryTake(out var w)) w.Dispose(); } catch (ObjectDisposedException) { }
         _bgPool.Dispose();
     }
