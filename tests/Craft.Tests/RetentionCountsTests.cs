@@ -1,10 +1,10 @@
+using System.Reflection;
+using System.Reflection.Emit;
 using Craft.Configuration;
 using Craft.Hosting;
 using Craft.Orchestration;
 using Craft.PowerShellHost;
 using Craft.Services;
-using System.Reflection;
-using System.Reflection.Emit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
