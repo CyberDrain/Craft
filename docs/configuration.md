@@ -75,6 +75,34 @@ environment:
 
 ---
 
+### Limits (connections)
+
+Behind a reverse proxy such as App Service's auth sidecar, every request in flight holds its own connection, so
+`MaxConcurrentConnections` is really a cap on requests in flight. Once slow calls fill it, the health probe is refused
+and the platform can recycle a healthy instance. The cap is split so that cannot happen:
+
+```jsonc
+{
+  "App": {
+    "Limits": {
+      "MaxRequestBodyMB": 100,           // 0 = unlimited
+      "MaxConcurrentConnections": 400,   // 0 or less = unlimited (the split below is then off)
+      "ReservedConnections": 50,         // kept for the health path and /api/setup/health
+      "ApiConnections": 200              // app-only API clients, all combined; 0 = no API cap
+    }
+  }
+}
+```
+
+Every request except a health probe takes a slot from `MaxConcurrentConnections - ReservedConnections`, and an
+app-only API client also takes one of `ApiConnections`. With no slot free, the request gets an immediate 429 with
+`Retry-After` (the rate limiter's window) instead of holding its connection while it waits for a worker. The UI always
+keeps at least `MaxConcurrentConnections - ReservedConnections - ApiConnections` (150 with the defaults), so keep
+`ApiConnections` well below `MaxConcurrentConnections - ReservedConnections`. Static files are served before the
+split and are not counted. `RateLimit:ApiConcurrencyLimit` still caps each API client on its own inside `ApiConnections`.
+
+---
+
 ### Roles (split deployments)
 
 Craft ships as **one image** that can run in split roles selected at runtime, so the cheap-to-scale static

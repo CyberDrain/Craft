@@ -30,12 +30,12 @@ public sealed class HttpBurstTests : IDisposable
     public void Dispose() => _pool.Dispose();
 
     [Fact]
-    public void AUserGetsABurstWorkerWhileAnApiClientHoldsThePool()
+    public async Task AUserGetsABurstWorkerWhileAnApiClientHoldsThePool()
     {
-        var api = _pool.CheckoutHttp(Long, lowPriority: true);
+        var api = await _pool.CheckoutHttpAsync(Long, lowPriority: true);
         Assert.NotNull(api);
 
-        var user = _pool.CheckoutHttp(Long);
+        var user = await _pool.CheckoutHttpAsync(Long);
 
         Assert.NotNull(user);
         Assert.Equal(2, _pool.HttpWorkers);
@@ -44,27 +44,28 @@ public sealed class HttpBurstTests : IDisposable
     }
 
     [Fact]
-    public void ApiClientsNeverHoldMoreThanThePoolEvenWithAFreeBurstWorker()
+    public async Task ApiClientsNeverHoldMoreThanThePoolEvenWithAFreeBurstWorker()
     {
-        var api = _pool.CheckoutHttp(Long, lowPriority: true)!;
-        var user = _pool.CheckoutHttp(Long)!;
+        var api = (await _pool.CheckoutHttpAsync(Long, lowPriority: true))!;
+        var user = (await _pool.CheckoutHttpAsync(Long))!;
         _pool.Reclaim(user, isHttp: true);
         Assert.Equal(1, _pool.HttpAvailable);
 
-        Assert.Null(_pool.CheckoutHttp(TimeSpan.FromMilliseconds(300), lowPriority: true));
+        Assert.Null(await _pool.CheckoutHttpAsync(TimeSpan.FromMilliseconds(300), lowPriority: true));
 
         _pool.Reclaim(api, isHttp: true);
-        var second = _pool.CheckoutHttp(TimeSpan.FromMilliseconds(300), lowPriority: true);
+        var second = await _pool.CheckoutHttpAsync(TimeSpan.FromMilliseconds(300), lowPriority: true);
         Assert.NotNull(second);
         _pool.Reclaim(second, isHttp: true);
     }
 
     [Fact]
-    public void BurstStopsAtHttpBurstMax()
+    public async Task BurstStopsAtHttpBurstMax()
     {
-        var held = Enumerable.Range(0, 3).Select(_ => _pool.CheckoutHttp(Long)!).ToList();
+        var held = new List<PowerShellWorker>();
+        for (var i = 0; i < 3; i++) held.Add((await _pool.CheckoutHttpAsync(Long))!);
 
-        Assert.Null(_pool.CheckoutHttp(TimeSpan.FromMilliseconds(500)));
+        Assert.Null(await _pool.CheckoutHttpAsync(TimeSpan.FromMilliseconds(500)));
         Assert.Equal(3, _pool.HttpWorkers);
         foreach (var worker in held) _pool.Reclaim(worker, isHttp: true);
     }
@@ -79,9 +80,9 @@ public sealed class HttpBurstTests : IDisposable
         var repo = new ScriptRepository(NullLogger<ScriptRepository>.Instance, settings);
         using var pool = new PowerShellWorkerPool(repo, NullLogger<PowerShellWorkerPool>.Instance, new ConfigurationBuilder().Build(), settings);
         pool.Initialize(enableHttp: true, enableBg: false);
-        var busy = pool.CheckoutHttp(Long)!;
+        var busy = (await pool.CheckoutHttpAsync(Long))!;
 
-        var users = Enumerable.Range(0, 4).Select(_ => Task.Run(() => pool.CheckoutHttp(TimeSpan.FromSeconds(30)))).ToArray();
+        var users = Enumerable.Range(0, 4).Select(_ => pool.CheckoutHttpAsync(TimeSpan.FromSeconds(30))).ToArray();
         var workers = await Task.WhenAll(users);
 
         Assert.All(workers, Assert.NotNull);
@@ -91,9 +92,10 @@ public sealed class HttpBurstTests : IDisposable
     }
 
     [Fact]
-    public void IdleBurstWorkersAreTrimmedBackToThePoolOneAtATime()
+    public async Task IdleBurstWorkersAreTrimmedBackToThePoolOneAtATime()
     {
-        var held = Enumerable.Range(0, 3).Select(_ => _pool.CheckoutHttp(Long)!).ToList();
+        var held = new List<PowerShellWorker>();
+        for (var i = 0; i < 3; i++) held.Add((await _pool.CheckoutHttpAsync(Long))!);
         foreach (var worker in held) _pool.Reclaim(worker, isHttp: true);
 
         _pool.TrimHttpBurst();

@@ -459,6 +459,21 @@ if (capHttp)
 //     counting those against the caller's budget could throttle a user for opening a page.
 // Left outside the capHttp block on purpose: a frontend-only node has no auth middleware and no
 // worker pool, but should still be protected, partitioned by origin address as before.
+// Connection budgets: health probes keep the reserve, API clients cannot take the UI's share. Same placement
+// rules as the rate limiter below (after auth and static serving). See Services/Hosting/ConnectionBudgetMiddleware.cs.
+var connLimits = CraftSettings.Limits;
+var connSharedMax = connLimits.MaxConcurrentConnections > 0
+    ? connLimits.MaxConcurrentConnections - Math.Clamp(connLimits.ReservedConnections, 0, connLimits.MaxConcurrentConnections - 1)
+    : 0;
+if (connSharedMax > 0 || connLimits.ApiConnections > 0)
+{
+    app.UseMiddleware<ConnectionBudgetMiddleware>(connSharedMax, connLimits.ApiConnections,
+        healthEnabled ? healthPath : null, CraftSettings.RateLimit.WindowSeconds);
+    logger.LogInformation("[System] Connections: cap {Total}, {Reserved} kept for health probes, API clients {Api} (0 = no cap)",
+        Math.Max(0, connLimits.MaxConcurrentConnections), connSharedMax > 0 ? connLimits.MaxConcurrentConnections - connSharedMax : 0,
+        Math.Max(0, connLimits.ApiConnections));
+}
+
 if (CraftSettings.RateLimit.RequiresLimiterMiddleware)
     app.UseRateLimiter();
 

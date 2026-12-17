@@ -33,11 +33,18 @@ public sealed class TieredHandoff<T> where T : class
         waiter.SetResult(item);
     }
 
+    /// <summary>A free item, or null when none is free. Never waits.</summary>
+    public T? TryTake()
+    {
+        lock (_lock) return _free.TryDequeue(out var item) ? item : null;
+    }
+
     /// <summary>
     /// Takes an item, waiting up to <paramref name="timeout"/> behind earlier waiters of the same tier
-    /// (and, for <paramref name="lowPriority"/>, behind every priority waiter). Null on timeout.
+    /// (and, for <paramref name="lowPriority"/>, behind every priority waiter). Null on timeout. The wait
+    /// holds no thread: a request queued for a worker must not starve the thread pool everything else runs on.
     /// </summary>
-    public T? TryTake(bool lowPriority, TimeSpan timeout)
+    public async Task<T?> TryTakeAsync(bool lowPriority, TimeSpan timeout)
     {
         LinkedListNode<TaskCompletionSource<T>> node;
         lock (_lock)
@@ -49,7 +56,8 @@ public sealed class TieredHandoff<T> where T : class
                 new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously));
         }
 
-        if (node.Value.Task.Wait(timeout)) return node.Value.Task.Result;
+        try { return await node.Value.Task.WaitAsync(timeout).ConfigureAwait(false); }
+        catch (TimeoutException) { }
 
         lock (_lock)
         {
@@ -60,6 +68,6 @@ public sealed class TieredHandoff<T> where T : class
             }
         }
         // Add dequeued this waiter as the timeout fired; its item is already on the way.
-        return node.Value.Task.GetAwaiter().GetResult();
+        return await node.Value.Task.ConfigureAwait(false);
     }
 }
