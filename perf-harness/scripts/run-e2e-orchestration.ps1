@@ -445,13 +445,16 @@ Invoke-OrchCheck 'status' {
   $Id = New-OrchId; $Ns = "st-$Id"; $Name = "E2EStat-$Id"
   $null = Start-OrchRuns $Ns @(@{ name = $Name; label = 'st'; tasks = 200; task = @{ holdms = 300 } })
   $Samples = 0; $Bad = [System.Collections.Generic.List[string]]::new(); $SumBad = [System.Collections.Generic.List[string]]::new()
-  $Sw = [Diagnostics.Stopwatch]::StartNew()
+  $Sw = [Diagnostics.Stopwatch]::StartNew(); $SeenAt = $null
   while ($Sw.Elapsed.TotalSeconds -lt 120) {
     $H = (Get-OrchRuns $Name)[0]
     if ($H.phase -eq 'Done') { break }
     $Sm = (Invoke-OrchBridge 'summaries' $Name).runs | Select-Object -First 1
     $G = Invoke-OrchBridge 'summary'
-    if ($Sm -and ($Sm.queued + $Sm.running) -gt 0) {
+    # Until the queue snapshot (cached up to 5 s, longer when storage is slow) includes the new run, the summary
+    # only counts local jobs. Sampling starts once storage reports the full run; after that it must stay exact.
+    if ($null -eq $SeenAt -and $Sm.total -eq 200) { $SeenAt = $Sw.Elapsed.TotalSeconds }
+    if ($null -ne $SeenAt -and $Sm -and ($Sm.queued + $Sm.running) -gt 0) {
       $Samples = $Samples + 1
       if ($Sm.total -ne 200 -or ($Sm.completed + $Sm.queued + $Sm.running) -gt $Sm.total) {
         $Bad.Add("t=$([math]::Round($Sw.Elapsed.TotalSeconds,1))s total=$($Sm.total) c=$($Sm.completed) q=$($Sm.queued) r=$($Sm.running)")
@@ -463,7 +466,7 @@ Invoke-OrchCheck 'status' {
     Start-Sleep -Milliseconds 400
   }
   $Done = (Get-OrchRuns $Name)[0]
-  Add-Result 'orch-status' 'summaries-consistent' ($Samples -ge 5 -and $Bad.Count -eq 0) "$Samples samples" "in-flight samples=$Samples violations=$($Bad.Count) $(@($Bad | Select-Object -First 3) -join ' | ')"
+  Add-Result 'orch-status' 'summaries-consistent' ($Samples -ge 5 -and $Bad.Count -eq 0) "$Samples samples" "in-flight samples=$Samples violations=$($Bad.Count) full total after $(if ($null -ne $SeenAt) { [math]::Round($SeenAt, 1).ToString() + 's' } else { 'never' }) $(@($Bad | Select-Object -First 3) -join ' | ')"
   Add-Result 'orch-status' 'summary-bounded' ($Samples -ge 5 -and $SumBad.Count -eq 0) '-' "GetSummary durable queue > batch in $($SumBad.Count) samples $(@($SumBad | Select-Object -First 3) -join ' | ')"
   $Left = Wait-Orch {
     $Sm = (Invoke-OrchBridge 'summaries' $Name).runs | Select-Object -First 1
