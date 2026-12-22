@@ -263,12 +263,41 @@ public class EgressLedgerTests : IDisposable
         ledger.Flush();
 
         var root = ReadFile().RootElement;
-        Assert.Equal(4, root.GetProperty("version").GetInt32());
+        Assert.Equal(5, root.GetProperty("version").GetInt32());
         var ips = root.GetProperty("clients").GetProperty(App).GetProperty("ips");
         // [Bytes, Requests, MaxBytes, CacheHits, Errors, Shed, BrRequests, BrBytes, GzipRequests, GzipBytes]
         Assert.Equal([150L, 2L, 100L, 0L, 0L, 1L, 1L, 100L, 1L, 50L], ips.GetProperty("203.0.113.7").EnumerateArray().Select(v => v.GetInt64()));
         Assert.Equal(25L, ips.GetProperty("198.51.100.1")[0].GetInt64());
         Assert.Equal(10L, root.GetProperty("interactive").GetProperty("ips").GetProperty("192.0.2.9")[0].GetInt64());
+    }
+
+    // ── Caller User-Agents (v5) ───────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public void Record_TracksUserAgents_PerApiClient_InFile()
+    {
+        var clock = new DateTime(2026, 9, 11, 6, 0, 0, DateTimeKind.Utc);
+        var ledger = New(cap: 0, () => clock);
+        ledger.Record(100, App, "ListUsers", userAgent: "python-requests/2.32.3");
+        ledger.Record(50, App, "ListUsers", userAgent: " python-requests/2.32.3 ");
+        ledger.Record(25, App, "ListUsers");
+        ledger.Record(5, App, "ListUsers", userAgent: new string('a', 500));
+        ledger.RecordShed(App, "ListUsers", userAgent: "axios/1.7.9");
+        ledger.RecordInteractive(10, "ListLogs");
+        ledger.Flush();
+
+        var root = ReadFile().RootElement;
+        var agents = root.GetProperty("clients").GetProperty(App).GetProperty("userAgents");
+        Assert.Equal([150L, 2L], agents.GetProperty("python-requests/2.32.3").EnumerateArray().Take(2).Select(v => v.GetInt64()));
+        Assert.Equal(25L, agents.GetProperty("(none)")[0].GetInt64());
+        Assert.Equal(5L, agents.GetProperty(new string('a', EgressLedger.MaxUserAgentLength))[0].GetInt64());
+        Assert.Equal(1L, agents.GetProperty("axios/1.7.9")[5].GetInt64());
+        Assert.False(root.GetProperty("interactive").TryGetProperty("userAgents", out var users) && users.ValueKind != JsonValueKind.Null);
+
+        var restarted = New(cap: 0, () => clock);
+        restarted.Record(1, App, userAgent: "python-requests/2.32.3");
+        restarted.Flush();
+        Assert.Equal(151L, ReadFile().RootElement.GetProperty("clients").GetProperty(App).GetProperty("userAgents").GetProperty("python-requests/2.32.3")[0].GetInt64());
     }
 
     [Fact]

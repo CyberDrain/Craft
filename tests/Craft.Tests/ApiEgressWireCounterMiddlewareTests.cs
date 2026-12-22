@@ -67,6 +67,21 @@ public class ApiEgressWireCounterMiddlewareTests : IDisposable
     }
 
     [Fact]
+    public async Task Flagged_RecordsCallerUserAgent()
+    {
+        var ledger = Ledger(cap: 0);
+        var mw = WireCounter(async ctx => { Flag(ctx); await ctx.Response.Body.WriteAsync(new byte[64]); }, ledger);
+
+        var ctx = Context();
+        ctx.Request.Headers.UserAgent = "axios/1.7.9";
+        await mw.InvokeAsync(ctx);
+        ledger.Flush();
+
+        using var file = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Directory.GetFiles(_dir, "*.json").Single()));
+        Assert.Equal(64L, file.RootElement.GetProperty("clients").GetProperty(App).GetProperty("userAgents").GetProperty("axios/1.7.9")[0].GetInt64());
+    }
+
+    [Fact]
     public async Task Flagged_RecordsWireBytes_ThroughResponseWriteAsyncPath()
     {
         // Response.WriteAsync goes via the response pipe writer, not Body.WriteAsync directly. Swapping
