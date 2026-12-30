@@ -213,11 +213,11 @@ public static class LogBridge
         var files = GetLogFiles();
         if (files.Length == 0) return Array.Empty<string>();
 
-        // Read rotated files in order (highest number = oldest first), then current
+        // Read rotated files in order (highest number = oldest first), then current (the shortest name).
+        // Length before name: as text, craft.10.log sorts before craft.2.log.
         var allResults = new List<string>();
-        var orderedFiles = files.OrderByDescending(f => f.IsCurrent ? 0 : 1)
-            .ThenByDescending(f => f.Name)
-            .Reverse();
+        var orderedFiles = files.OrderByDescending(f => f.Name.Length)
+            .ThenByDescending(f => f.Name, StringComparer.Ordinal);
 
         foreach (var logFile in orderedFiles)
         {
