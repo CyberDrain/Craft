@@ -69,6 +69,7 @@
     // "Limits": {
     //   // Max request body size in MB. Default 100. Set to 0 for unlimited (not recommended).
     //   "MaxRequestBodyMB": 100,
+    //   "AnonymousMaxRequestBodyKB": 5120, // no signed-in caller; over it gets 413
     //   // Max concurrent TCP connections. Default 400. Set to 0 or a negative value for unlimited.
     //   "MaxConcurrentConnections": 400,
     //   // Connections kept for the health probes (health path + /api/setup/health). Every other request

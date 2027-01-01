@@ -86,6 +86,7 @@ and the platform can recycle a healthy instance. The cap is split so that cannot
   "App": {
     "Limits": {
       "MaxRequestBodyMB": 100,           // 0 = unlimited
+      "AnonymousMaxRequestBodyKB": 5120, // requests with no signed-in caller; over it gets 413; 0 = off
       "MaxConcurrentConnections": 400,   // 0 or less = unlimited (the split below is then off)
       "ReservedConnections": 50,         // kept for the health path and /api/setup/health
       "ApiConnections": 200              // app-only API clients, all combined; 0 = no API cap
