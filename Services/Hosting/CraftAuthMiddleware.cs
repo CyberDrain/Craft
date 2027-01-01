@@ -15,7 +15,8 @@ namespace Craft.Hosting;
 ///   <item><description>Already SWA-format (<c>userRoles</c> present) — passed through untouched.</description></item>
 ///   <item><description>No principal header at all — a dev principal is injected, in Development only.</description></item>
 /// </list>
-/// Outside Development, principal headers on a loopback connection are dropped first: they did not come through EasyAuth.
+/// Outside Development, principal headers on a connection made inside the container (loopback, or the container's
+/// own address) are dropped first: they did not come through EasyAuth.
 /// </para>
 /// <para>
 /// Authentication itself belongs to the upstream EasyAuth platform. This middleware only translates
@@ -49,9 +50,9 @@ public static class CraftAuthMiddleware
                 if (RemovePrincipalHeaders(context))
                     logger.LogWarning("[Auth] Dropped client-supplied principal headers on a request to {Path}", path);
             }
-            else if (DropLoopbackPrincipal(context, isDevelopment))
+            else if (DropLocalPrincipal(context, isDevelopment))
             {
-                logger.LogWarning("[Auth] Dropped principal headers from a loopback connection to {Path}", path);
+                logger.LogWarning("[Auth] Dropped principal headers from a connection made inside the container to {Path}", path);
             }
 
             // Behind a proxy /.auth/me is Craft's own endpoint and reports the principal resolved here.
@@ -91,16 +92,19 @@ public static class CraftAuthMiddleware
     }
 
     /// <summary>
-    /// EasyAuth strips inbound principal headers at the front end, but a caller inside the container reaches Craft over
-    /// loopback without passing through it. Outside Development such a connection never carries a principal, so its
-    /// <c>x-ms-client-principal*</c> headers are removed. Reads the socket peer, never <c>X-Forwarded-For</c>.
+    /// EasyAuth strips inbound principal headers at the front end, but a caller inside the container reaches Craft
+    /// without passing through it: over loopback, or over the container's own address or hostname, where the socket
+    /// peer is the address the connection arrived on. EasyAuth always connects from a different address on the site
+    /// bridge. Outside Development such a connection never carries a principal, so its <c>x-ms-client-principal*</c>
+    /// headers are removed. Reads the socket, never <c>X-Forwarded-For</c>.
     /// </summary>
     /// <returns><see langword="true"/> when headers were removed.</returns>
-    internal static bool DropLoopbackPrincipal(HttpContext context, bool isDevelopment)
+    internal static bool DropLocalPrincipal(HttpContext context, bool isDevelopment)
     {
-        if (isDevelopment || context.Connection.RemoteIpAddress is not { } peer ||
-            !IPAddress.IsLoopback(peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer))
-            return false;
+        if (isDevelopment || context.Connection.RemoteIpAddress is not { } peer) return false;
+        peer = peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer;
+        var local = context.Connection.LocalIpAddress is { IsIPv4MappedToIPv6: true } mapped ? mapped.MapToIPv4() : context.Connection.LocalIpAddress;
+        if (!IPAddress.IsLoopback(peer) && !peer.Equals(local)) return false;
 
         return RemovePrincipalHeaders(context);
     }
