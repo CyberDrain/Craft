@@ -782,6 +782,7 @@ endpoint is still only mapped by nodes carrying the **Http** or **Frontend** rol
   "MaxMessageBytes": 16384,   // per-event data cap; over this the payload is dropped and a 413 frame is sent
   "MaxActiveJobs": 10000,     // max stored (userId, jobId) entries
   "MaxConnections": 1000,     // max concurrent SSE streams
+  "MaxConnectionsPerUser": 5, // max streams one user may hold (0 = no limit); over it gets 429
   "PerConnectionQueue": 256,  // buffered frames per connection before the oldest is dropped
   "HeartbeatSeconds": 20,     // keep-alive comment interval
   "EntryTtlMinutes": 30       // how long a job's last frame (an "end" included) stays for reconnect replay

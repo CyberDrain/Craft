@@ -24,6 +24,11 @@ public class RealtimeSettings
     /// <summary>Max number of concurrent SSE connections across all users. Default 1000.</summary>
     public int MaxConnections { get; set; } = 1_000;
 
+    /// <summary>Max number of concurrent SSE connections one user may hold, so a single account cannot take
+    /// every slot (each stream also holds a connection-budget slot for its whole life). Default 5; 0 = no limit.
+    /// A stream over the limit gets 429, which a browser EventSource does not retry.</summary>
+    public int MaxConnectionsPerUser { get; set; } = 5;
+
     /// <summary>Buffered frames per connection before the oldest is dropped (coalescing). Default 256.</summary>
     public int PerConnectionQueue { get; set; } = 256;
 

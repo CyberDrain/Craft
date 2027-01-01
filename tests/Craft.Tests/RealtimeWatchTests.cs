@@ -25,6 +25,23 @@ public class RealtimeWatchTests
     }
 
     [Fact]
+    public void Connect_CapsStreamsPerUser()
+    {
+        // One account must not be able to hold every connection slot
+        using var svc = NewService();
+        var ids = Enumerable.Range(0, 5).Select(_ => svc.Connect("alice@contoso.com")).ToList();
+        Assert.All(ids, c => Assert.NotNull(c.Conn));
+
+        Assert.False(svc.HasRoomFor("alice@contoso.com"));
+        Assert.Null(svc.Connect("alice@contoso.com").Conn);
+        Assert.NotNull(svc.Connect("bob@contoso.com").Conn);
+
+        svc.Disconnect("alice@contoso.com", ids[0].Id);
+        Assert.True(svc.HasRoomFor("alice@contoso.com"));
+        Assert.NotNull(svc.Connect("alice@contoso.com").Conn);
+    }
+
+    [Fact]
     public void Notify_ReachesOnlyGrantedUsers()
     {
         using var svc = NewService();
