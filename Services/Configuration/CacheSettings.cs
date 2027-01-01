@@ -41,8 +41,9 @@ public class CacheSettings
     public string ScopeParam { get; set; } = "";
 
     /// <summary>
-    /// Endpoints that are never cached, whatever the query string says. Case-insensitive; <c>*</c>
-    /// matches any run of characters, so "ListLog*" covers a family and "ListTenants" one endpoint.
+    /// Endpoints that are never cached, whatever the query string says, and whose successful writes never
+    /// clear the cache. Case-insensitive; <c>*</c> matches any run of characters, so "ListLog*" covers a
+    /// family and "ListTenants" one endpoint.
     /// <para>
     /// Use this for the reads the query-parameter rules cannot express: endpoints that do take the
     /// required parameter but are still a bad fit for a shared cache (log tails, scheduler views,

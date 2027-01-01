@@ -51,14 +51,14 @@ public class NativeEndpointCacheTests
 
     private static readonly Type[] s_types = [typeof(ListThings), typeof(GetThing), typeof(GetLive), typeof(ListLive), typeof(ExecWrite)];
 
-    private static async Task<(WebApplication App, HttpClient Client)> StartAsync()
+    private static async Task<(WebApplication App, HttpClient Client)> StartAsync(CraftSettings? settings = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         foreach (var type in s_types) builder.Services.AddSingleton(type);
         builder.Services.AddSingleton<ICraftEndpointHandler, DenyHandler>();
-        builder.Services.AddSingleton(new CacheService(NullLogger<CacheService>.Instance, new CraftSettings(), enabled: true));
+        builder.Services.AddSingleton(new CacheService(NullLogger<CacheService>.Instance, settings ?? new CraftSettings(), enabled: true));
         var app = builder.Build();
         var descriptors = s_types.Select(t => new NativeEndpointDescriptor(
             ((CraftEndpointAttribute)Attribute.GetCustomAttribute(t, typeof(CraftEndpointAttribute))!).Route, t,
@@ -116,6 +116,20 @@ public class NativeEndpointCacheTests
         await GetAsync(client, "/API/ListCacheThings");
         (await client.PostAsync("/API/ExecCacheWrite", null)).EnsureSuccessStatusCode();
         Assert.Equal("MISS", (await GetAsync(client, "/API/ListCacheThings")).Cache);
+    }
+
+    [Fact]
+    public async Task AWriteToAnExcludedEndpointLeavesTheCache()
+    {
+        // Excluded endpoints include the anonymous ones, which must not be able to flush everyone's cache
+        var settings = new CraftSettings();
+        settings.Cache.ExcludedEndpoints.Add("ExecCache*");
+        var (app, client) = await StartAsync(settings);
+        await using var _ = app;
+
+        await GetAsync(client, "/API/ListCacheThings");
+        (await client.PostAsync("/API/ExecCacheWrite", null)).EnsureSuccessStatusCode();
+        Assert.Equal("HIT", (await GetAsync(client, "/API/ListCacheThings")).Cache);
     }
 
     [Fact]
