@@ -311,7 +311,8 @@ public static class NativeDispatchEndpoint
                     : () => endpoint.HandleAsync(request, ct),
                 handler, ct);
             // As on the PowerShell path: a successful write can change what any read returns
-            if (cache is not null && !HttpMethods.IsGet(context.Request.Method) && result.StatusCode is >= 200 and < 300)
+            if (cache is not null && !HttpMethods.IsGet(context.Request.Method) && result.StatusCode is >= 200 and < 300
+                && !cache.Policy.IsEndpointExcluded(descriptor.Route))
                 cache.InvalidateScopedOrAll(context);
             await result.WriteAsync(context, ct);
         }

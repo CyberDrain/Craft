@@ -191,6 +191,19 @@ public class EasyAuthPrincipalTests
         Assert.False(claims.IsAppOnly);
     }
 
+    [Theory]
+    [InlineData("scp")]
+    [InlineData("http://schemas.microsoft.com/identity/claims/scope")]
+    public void DelegatedTokenWithoutUsername_IsAUser(string scopeClaim)
+    {
+        // A delegated token with no upn or preferred_username must never take the API client's role.
+        var claims = EasyAuthPrincipal.ExtractClaims(WithClaims(
+            (SubClaim, "user-sub"), ("appid", "client-1"), (scopeClaim, "user_impersonation")));
+
+        Assert.True(claims.IsDelegated);
+        Assert.False(claims.IsAppOnly);
+    }
+
     [Fact]
     public void EmptyClaimValues_AreNormalisedToNull()
     {

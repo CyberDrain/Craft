@@ -289,7 +289,11 @@ public sealed class RealtimeService : IDisposable
 
     // ── SSE connection management ────────────────────────────────────────────────
 
-    /// <summary>Register a new SSE connection for a user. Returns null id/connection if over the cap.</summary>
+    /// <summary>Whether a user is below <see cref="RealtimeSettings.MaxConnectionsPerUser"/>.</summary>
+    public bool HasRoomFor(string userId) =>
+        _cfg.MaxConnectionsPerUser <= 0 || !_conns.TryGetValue(userId, out var set) || set.Count < _cfg.MaxConnectionsPerUser;
+
+    /// <summary>Register a new SSE connection for a user. Returns null id/connection if over either cap.</summary>
     public (Guid Id, Connection? Conn) Connect(string userId)
     {
         if (Interlocked.Increment(ref _connectionCount) > _cfg.MaxConnections)
@@ -302,7 +306,15 @@ public sealed class RealtimeService : IDisposable
         var conn = new Connection(_cfg.PerConnectionQueue);
         var set = _conns.GetOrAdd(userId, _ => new ConcurrentDictionary<Guid, Connection>());
         var id = Guid.NewGuid();
-        set[id] = conn;
+        lock (set)
+        {
+            if (_cfg.MaxConnectionsPerUser > 0 && set.Count >= _cfg.MaxConnectionsPerUser)
+            {
+                Interlocked.Decrement(ref _connectionCount);
+                return (Guid.Empty, null);
+            }
+            set[id] = conn;
+        }
         return (id, conn);
     }
 

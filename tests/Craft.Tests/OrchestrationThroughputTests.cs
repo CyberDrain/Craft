@@ -3,10 +3,21 @@ using System.Diagnostics;
 namespace Craft.Tests;
 
 /// <summary>
+/// Tests that assert wall-clock timings run alone: beside the rest of the suite a busy CI runner's thread pool
+/// delays timers and continuations by seconds, which reads as a missed wake.
+/// </summary>
+[CollectionDefinition(TimingSerialTests.Name, DisableParallelization = true)]
+public class TimingSerialTests
+{
+    public const string Name = "timing-serial";
+}
+
+/// <summary>
 /// The pump's real loop, not single refills: it must refill as soon as the JobManager's buffer drains and as soon
 /// as a run appears, not on its poll. On the poll alone, short tasks ran at about one batch a second (pool-size
 /// tasks per second) and an idle instance took up to the 10 s idle poll to notice a new run.
 /// </summary>
+[Collection(TimingSerialTests.Name)]
 public class OrchestrationThroughputTests
 {
     private static async Task<OrchestrationHarness> StartedAsync()

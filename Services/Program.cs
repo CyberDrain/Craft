@@ -443,6 +443,7 @@ if (capHttp)
     // Normalise the EasyAuth principal into the SWA shape the hosted PS app expects, then map the two
     // auth-adjacent routes. See Services/Hosting/CraftAuthMiddleware.cs and Endpoints/AuthEndpoints.cs.
     app.UseCraftAuth(CraftSettings, authService, logger);
+    app.UseCraftAnonymousBodyLimit(CraftSettings.Limits.AnonymousMaxRequestBodyKB, logger);
     app.MapCraftAuthEndpoints(CraftSettings, logger, mappableNative.Any(e =>
         string.Equals(e.Route, AuthEndpoints.MeRoute(CraftSettings), StringComparison.OrdinalIgnoreCase)));
 

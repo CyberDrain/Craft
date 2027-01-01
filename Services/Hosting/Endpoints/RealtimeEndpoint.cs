@@ -50,6 +50,7 @@ public static class RealtimeEndpoint
             var userId = ResolveSignedInUser(ctx);
             if (userId is null) { ctx.Response.StatusCode = 401; return; }
 
+            if (!realtime.HasRoomFor(userId)) { ctx.Response.StatusCode = 429; return; }   // over MaxConnectionsPerUser
             var (connId, conn) = realtime.Connect(userId);
             if (conn is null) { ctx.Response.StatusCode = 503; return; }   // over MaxConnections
 

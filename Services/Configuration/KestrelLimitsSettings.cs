@@ -10,6 +10,12 @@ public class KestrelLimitsSettings
     public int MaxRequestBodyMB { get; set; } = 100;
 
     /// <summary>
+    /// Maximum body size in kilobytes for a request with no signed-in caller (the public, EasyAuth-excluded paths).
+    /// Over it the request gets 413 before anything reads the body. Default 5120 (5 MB); 0 = only <see cref="MaxRequestBodyMB"/>.
+    /// </summary>
+    public int AnonymousMaxRequestBodyKB { get; set; } = 5120;
+
+    /// <summary>
     /// Maximum concurrent TCP connections. Default 400: a request waiting for a worker holds no thread, so an open
     /// connection costs a few KB. Set to 0 or a negative value for unlimited (let the OS decide).
     /// </summary>

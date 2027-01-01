@@ -156,11 +156,13 @@ public static class PowerShellDispatchEndpoint
 
                     result = await psRunner.ExecuteHttpScript(endpoint, context);
 
-                    // Writes can invalidate anything, so a successful one clears the cache regardless of endpoint
-                    // name. Only a 2xx: a refused write (403, 400) must not let a caller flush everyone's cache.
+                    // Writes can invalidate anything, so a successful one clears the cache. Only a 2xx: a refused
+                    // write (403, 400) must not let a caller flush everyone's cache, and neither may an excluded
+                    // endpoint, which is how anonymous ones are kept from flushing it.
                     if (context.Request.Method != "GET")
                     {
-                        if (result.StatusCode is >= 200 and < 300) cache.InvalidateScopedOrAll(context);
+                        if (result.StatusCode is >= 200 and < 300 && !cache.Policy.IsEndpointExcluded(endpoint))
+                            cache.InvalidateScopedOrAll(context);
                         coalescer.CloseFlightsFor(CacheService.GetUserKey(context));
                     }
 

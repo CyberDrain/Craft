@@ -391,6 +391,8 @@ public class OrchestrationLifecycleTests
         await h.Svc.LogRunStatusAsync(CancellationToken.None);
         gate.SetResult();
         Assert.True(await h.DriveUntilFinished("Logged"));
+        // The header is stored as Done before the after-finish hook writes the finalized line.
+        Assert.True(await h.DriveUntil(() => Task.FromResult(h.Log.Lines.Any(l => l.Message.Contains("] Run Logged finalized: ")))));
 
         var lines = h.Log.Lines.Select(l => l.Message).ToList();
         // The patterns Get-CraftInstanceStatus.ps1 matches; change them together or not at all.

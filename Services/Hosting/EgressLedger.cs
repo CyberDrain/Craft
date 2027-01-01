@@ -69,7 +69,8 @@ public sealed class EgressLedger : BackgroundService
         public long Bytes; public long Requests; public long Shed; public DateTime LastSeenUtc;
         public Dictionary<string, EndpointStats> Endpoints = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, EndpointStats> Ips = new(StringComparer.OrdinalIgnoreCase);
-        public ClientTotals Clone() => new() { Bytes = Bytes, Requests = Requests, Shed = Shed, LastSeenUtc = LastSeenUtc, Endpoints = EndpointStats.CloneMap(Endpoints), Ips = EndpointStats.CloneMap(Ips) };
+        public Dictionary<string, EndpointStats> UserAgents = new(StringComparer.OrdinalIgnoreCase);
+        public ClientTotals Clone() => new() { Bytes = Bytes, Requests = Requests, Shed = Shed, LastSeenUtc = LastSeenUtc, Endpoints = EndpointStats.CloneMap(Endpoints), Ips = EndpointStats.CloneMap(Ips), UserAgents = EndpointStats.CloneMap(UserAgents) };
     }
 
     private sealed class BucketAccum
@@ -150,7 +151,7 @@ public sealed class EgressLedger : BackgroundService
 
     /// <summary>Add the outbound bytes of one API-client response to today's running totals, attributed to
     /// the client and, in its daily and the instance bucket breakdowns, to <paramref name="endpoint"/>.</summary>
-    public void Record(long bytes, string appId, string? endpoint = null, bool cacheHit = false, int statusCode = 200, string? ip = null, string? encoding = null)
+    public void Record(long bytes, string appId, string? endpoint = null, bool cacheHit = false, int statusCode = 200, string? ip = null, string? encoding = null, string? userAgent = null)
     {
         if (bytes <= 0) return;
         appId = Normalize(appId);
@@ -165,6 +166,7 @@ public sealed class EgressLedger : BackgroundService
             client.LastSeenUtc = _utcNow();
             EndpointStats.In(client.Endpoints, label).Add(bytes, cacheHit, statusCode, encoding);
             if (!string.IsNullOrEmpty(ip)) EndpointStats.In(client.Ips, ip).Add(bytes, cacheHit, statusCode, encoding);
+            EndpointStats.In(client.UserAgents, UserAgentLabel(userAgent)).Add(bytes, cacheHit, statusCode, encoding);
             var bucket = Bucket(appId);
             bucket.Bytes += bytes;
             bucket.Requests += 1;
@@ -202,7 +204,7 @@ public sealed class EgressLedger : BackgroundService
 
     /// <summary>Record that a request from <paramref name="appId"/> was shed (429) once over budget. The
     /// shed response body is deliberately not counted as bytes; this tracks the cap-hit count.</summary>
-    public void RecordShed(string appId, string? endpoint = null, string? ip = null)
+    public void RecordShed(string appId, string? endpoint = null, string? ip = null, string? userAgent = null)
     {
         appId = Normalize(appId);
         var label = EgressTableSchema.EndpointLabel(endpoint);
@@ -215,6 +217,7 @@ public sealed class EgressLedger : BackgroundService
             client.Shed += 1;
             EndpointStats.In(client.Endpoints, label).Shed += 1;
             if (!string.IsNullOrEmpty(ip)) EndpointStats.In(client.Ips, ip).Shed += 1;
+            EndpointStats.In(client.UserAgents, UserAgentLabel(userAgent)).Shed += 1;
             Bucket(appId).Shed += 1;
             var system = Bucket(EgressTableSchema.SystemPartition);
             system.Shed += 1;
@@ -264,6 +267,15 @@ public sealed class EgressLedger : BackgroundService
     }
 
     private static string Normalize(string? appId) => string.IsNullOrWhiteSpace(appId) ? "unknown" : appId.Trim();
+
+    // Caller-supplied, so capped: the map holds at most MaxEndpoints of these.
+    internal static string UserAgentLabel(string? userAgent)
+    {
+        var ua = userAgent?.Trim();
+        return string.IsNullOrEmpty(ua) ? "(none)" : ua.Length > MaxUserAgentLength ? ua[..MaxUserAgentLength] : ua;
+    }
+
+    internal const int MaxUserAgentLength = 200;
 
     // Must be called under _lock.
     private void RolloverIfNeeded()
@@ -357,7 +369,7 @@ public sealed class EgressLedger : BackgroundService
 
     /// <summary>Load the persisted daily totals and the finished days. Today's totals are restored only when the
     /// file is stamped with today's UTC date; a stale file's day moves into the history instead, and an unreadable
-    /// file leaves today starting from zero. Tolerates the v1 to v3 formats.</summary>
+    /// file leaves today starting from zero. Tolerates the v1 to v4 formats.</summary>
     internal void Load()
     {
         try
@@ -442,7 +454,7 @@ public sealed class EgressLedger : BackgroundService
     // Must be called under _lock. Today's totals in the file shape, without the history.
     private LedgerState Snapshot() => new()
     {
-        Version = 4,
+        Version = 5,
         DateUtc = _dateUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         Bytes = _bytes,
         CapBytes = _capBytes,
@@ -658,6 +670,8 @@ public sealed class EgressLedger : BackgroundService
         public Dictionary<string, long[]>? Endpoints { get; set; }
         // Same layout, keyed by the caller's address (v4+).
         public Dictionary<string, long[]>? Ips { get; set; }
+        // Same layout, keyed by the caller's User-Agent (v5+, API clients only).
+        public Dictionary<string, long[]>? UserAgents { get; set; }
 
         public static ClientState From(ClientTotals t) => new()
         {
@@ -667,6 +681,7 @@ public sealed class EgressLedger : BackgroundService
             LastSeenUtc = t.LastSeenUtc,
             Endpoints = t.Endpoints.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray()),
             Ips = t.Ips.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray()),
+            UserAgents = t.UserAgents.Count == 0 ? null : t.UserAgents.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray()),
         };
 
         public ClientTotals ToTotals()
@@ -676,6 +691,8 @@ public sealed class EgressLedger : BackgroundService
                 t.Endpoints[label] = EndpointStats.FromArray(values);
             foreach (var (ip, values) in Ips ?? [])
                 t.Ips[ip] = EndpointStats.FromArray(values);
+            foreach (var (userAgent, values) in UserAgents ?? [])
+                t.UserAgents[userAgent] = EndpointStats.FromArray(values);
             return t;
         }
     }

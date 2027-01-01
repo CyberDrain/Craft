@@ -86,6 +86,7 @@ and the platform can recycle a healthy instance. The cap is split so that cannot
   "App": {
     "Limits": {
       "MaxRequestBodyMB": 100,           // 0 = unlimited
+      "AnonymousMaxRequestBodyKB": 5120, // requests with no signed-in caller; over it gets 413; 0 = off
       "MaxConcurrentConnections": 400,   // 0 or less = unlimited (the split below is then off)
       "ReservedConnections": 50,         // kept for the health path and /api/setup/health
       "ApiConnections": 200              // app-only API clients, all combined; 0 = no API cap
@@ -782,6 +783,7 @@ endpoint is still only mapped by nodes carrying the **Http** or **Frontend** rol
   "MaxMessageBytes": 16384,   // per-event data cap; over this the payload is dropped and a 413 frame is sent
   "MaxActiveJobs": 10000,     // max stored (userId, jobId) entries
   "MaxConnections": 1000,     // max concurrent SSE streams
+  "MaxConnectionsPerUser": 5, // max streams one user may hold (0 = no limit); over it gets 429
   "PerConnectionQueue": 256,  // buffered frames per connection before the oldest is dropped
   "HeartbeatSeconds": 20,     // keep-alive comment interval
   "EntryTtlMinutes": 30       // how long a job's last frame (an "end" included) stays for reconnect replay
