@@ -28,13 +28,18 @@ namespace Craft.Auth;
 /// True when the principal carries a <c>nonce</c>, which only an OIDC ID token does: the caller signed in
 /// interactively, so it is a user even if the token also names the client it signed in through.
 /// </param>
+/// <param name="IsDelegated">
+/// True when the principal carries an <c>scp</c> claim: delegated scopes exist only in a token issued to a
+/// signed-in user, never in an app-only token, so it is a user even without a UPN.
+/// </param>
 /// <param name="Roles">
 /// The <c>roles</c> claim values — app roles the issuing tenant assigned. Untrusted on their own: any tenant
 /// that consents a multi-tenant app can assign them, so they only count against a per-tenant allow-list.
 /// </param>
 public sealed record EasyAuthClaims(
     string? Upn, string? ObjectId, string? AppId, string? IdentityType, string? Login = null,
-    string? TenantId = null, IReadOnlyList<string>? Roles = null, string? Email = null, bool IsIdToken = false)
+    string? TenantId = null, IReadOnlyList<string>? Roles = null, string? Email = null, bool IsIdToken = false,
+    bool IsDelegated = false)
 {
     /// <summary>
     /// Whether this is an app-only (client-credentials) token rather than a signed-in user.
@@ -46,7 +51,7 @@ public sealed record EasyAuthClaims(
     /// evidence of an app identity.
     /// </remarks>
     public bool IsAppOnly =>
-        string.IsNullOrEmpty(Upn) && !IsIdToken &&
+        string.IsNullOrEmpty(Upn) && !IsIdToken && !IsDelegated &&
         (!string.IsNullOrEmpty(AppId) || string.Equals(IdentityType, "app", StringComparison.OrdinalIgnoreCase));
 }
 
@@ -172,7 +177,7 @@ public static class EasyAuthPrincipal
     {
         string? upn = null, preferredUsername = null, oid = null, appId = null, idtyp = null, login = null, tid = null;
         string? sub = null, email = null;
-        bool emailVerified = false, hasNonce = false;
+        bool emailVerified = false, hasNonce = false, hasScope = false;
         List<string>? roles = null;
 
         if (root.ValueKind == JsonValueKind.Object &&
@@ -240,6 +245,10 @@ public static class EasyAuthPrincipal
                     case "email_verified":
                         emailVerified = string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
                         break;
+                    case "scp":
+                    case "http://schemas.microsoft.com/identity/claims/scope":
+                        hasScope |= val.Length > 0;
+                        break;
                     case "nonce":
                         hasNonce = val.Length > 0;
                         break;
@@ -269,7 +278,8 @@ public static class EasyAuthPrincipal
             string.IsNullOrEmpty(tid) ? null : tid,
             roles,
             string.IsNullOrEmpty(email) ? null : email,
-            hasNonce);
+            hasNonce,
+            hasScope);
     }
 
     /// <summary>
