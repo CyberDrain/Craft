@@ -11,13 +11,15 @@ namespace Craft.Hosting;
 public static class StaticFilePipeline
 {
     /// <summary>
-    /// Applies the configured Content-Security-Policy to every response.
+    /// Applies the configured Content-Security-Policy, and <c>X-Content-Type-Options: nosniff</c>, to every response.
     /// </summary>
     /// <remarks>
-    /// EasyAuth sets no response headers, so this is the only layer that can add a CSP. Registered
-    /// before the static-file middleware so asset responses carry it too, and written from
-    /// <c>OnStarting</c> so it lands even on responses produced by short-circuiting middleware.
+    /// EasyAuth sets no response headers, so this is the only layer that can add them. Registered
+    /// before the static-file middleware so asset responses carry them too, and written from
+    /// <c>OnStarting</c> so they land even on responses produced by short-circuiting middleware.
     /// An existing header is never overwritten — a downstream app may have set a tighter policy.
+    /// nosniff keeps a browser from rendering text an endpoint echoes back (a webhook validation token)
+    /// as anything but its declared type.
     /// </remarks>
     public static WebApplication UseCraftContentSecurityPolicy(
         this WebApplication app, CraftSettings settings)
@@ -26,15 +28,16 @@ public static class StaticFilePipeline
         ArgumentNullException.ThrowIfNull(settings);
 
         var csp = settings.Frontend.ContentSecurityPolicy;
-        if (string.IsNullOrEmpty(csp)) return app;
 
         app.Use(async (context, next) =>
         {
             context.Response.OnStarting(() =>
             {
                 var headers = context.Response.Headers;
-                if (!headers.ContainsKey("Content-Security-Policy"))
+                if (!string.IsNullOrEmpty(csp) && !headers.ContainsKey("Content-Security-Policy"))
                     headers["Content-Security-Policy"] = csp;
+                if (!headers.ContainsKey("X-Content-Type-Options"))
+                    headers["X-Content-Type-Options"] = "nosniff";
                 return Task.CompletedTask;
             });
 
